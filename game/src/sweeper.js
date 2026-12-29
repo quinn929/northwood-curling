@@ -7,23 +7,23 @@ function createBroomMesh(handleColor = 0xd9483b) {
   const group = new THREE.Group();
 
   const head = new THREE.Mesh(
-    new THREE.BoxGeometry(0.29, 0.045, 0.095),
-    new THREE.MeshStandardMaterial({ color: 0x1e252b, roughness: 0.72 })
+    new THREE.BoxGeometry(0.30, 0.048, 0.10),
+    new THREE.MeshStandardMaterial({ color: 0x1a2228, roughness: 0.72 })
   );
   head.position.y = 0.025;
   head.castShadow = true;
   group.add(head);
 
   const pad = new THREE.Mesh(
-    new THREE.BoxGeometry(0.3, 0.022, 0.1),
-    new THREE.MeshStandardMaterial({ color: 0xf0c954, roughness: 0.65 })
+    new THREE.BoxGeometry(0.31, 0.024, 0.106),
+    new THREE.MeshStandardMaterial({ color: 0xf0c954, roughness: 0.62 })
   );
-  pad.position.y = 0.011;
+  pad.position.y = 0.012;
   group.add(pad);
 
   const shaft = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.016, 0.018, 1.18, 10),
-    new THREE.MeshStandardMaterial({ color: handleColor, roughness: 0.42, metalness: 0.12 })
+    new THREE.CylinderGeometry(0.017, 0.019, 1.18, 10),
+    new THREE.MeshStandardMaterial({ color: handleColor, roughness: 0.4, metalness: 0.14 })
   );
   shaft.position.set(0, 0.56, 0.24);
   shaft.rotation.x = 0.42;
@@ -63,7 +63,7 @@ export function createSweeperEffects(scene) {
   trailMesh.position.set(0, 0.0025, (minZ + maxZ) * 0.5);
   root.add(trailMesh);
 
-  // Twin brooms positioned in front of an actively swept stone
+  // Twin brooms positioned ahead of an actively swept stone
   const broomLeft = createBroomMesh(0xc9332b);
   const broomRight = createBroomMesh(0xe0a326);
   broomLeft.visible = false;
@@ -99,6 +99,51 @@ export function createSweeperEffects(scene) {
       cx: u * trailCanvas.width,
       cy: v * trailCanvas.height,
     };
+  }
+
+  function drawTrailSegment(a, b, sweeping) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (sweeping) {
+      ctx.strokeStyle = 'rgba(72, 182, 245, 0.60)';
+      ctx.lineWidth = 28;
+      ctx.beginPath();
+      ctx.moveTo(a.cx, a.cy);
+      ctx.lineTo(b.cx, b.cy);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+      ctx.lineWidth = 13;
+      ctx.beginPath();
+      ctx.moveTo(a.cx, a.cy);
+      ctx.lineTo(b.cx, b.cy);
+      ctx.stroke();
+
+      brushTick++;
+      if (brushTick % 2 === 0) {
+        const dx = b.cx - a.cx;
+        const dy = b.cy - a.cy;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const nx = -dy / len;
+        const ny = dx / len;
+        ctx.strokeStyle = 'rgba(218, 246, 255, 0.94)';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(b.cx - nx * 16, b.cy - ny * 16);
+        ctx.lineTo(b.cx + nx * 16, b.cy + ny * 16);
+        ctx.stroke();
+      }
+    } else {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.lineWidth = 8.5;
+      ctx.beginPath();
+      ctx.moveTo(a.cx, a.cy);
+      ctx.lineTo(b.cx, b.cy);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   function spawnParticle(x, y, z, vx, vy, vz, colorHex = 0xeaf7ff, maxLife = 0.45) {
@@ -154,11 +199,10 @@ export function createSweeperEffects(scene) {
     const px = -uz;
     const pz = ux;
 
-    // Position and scrub-animate brooms ahead of the sliding stone
     if (sweeping) {
       sweepPhase += dt * 22;
       const osc = Math.sin(sweepPhase) * 0.14;
-      const ahead = 0.42;
+      const ahead = 0.44;
 
       broomLeft.visible = true;
       broomRight.visible = true;
@@ -193,57 +237,11 @@ export function createSweeperEffects(scene) {
       broomRight.visible = false;
     }
 
-    // Paint frost trail onto ice canvas
     const pt = worldToCanvas(stone.x, stone.z);
     if (lastTrailPt) {
       const distPx = Math.hypot(pt.cx - lastTrailPt.cx, pt.cy - lastTrailPt.cy);
       if (distPx > 1.2) {
-        ctx.save();
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-
-        if (sweeping) {
-          // Outer ice-blue polished glow
-          ctx.strokeStyle = 'rgba(72, 182, 245, 0.58)';
-          ctx.lineWidth = 28;
-          ctx.beginPath();
-          ctx.moveTo(lastTrailPt.cx, lastTrailPt.cy);
-          ctx.lineTo(pt.cx, pt.cy);
-          ctx.stroke();
-
-          // Bright frost-cleared core ribbon
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
-          ctx.lineWidth = 13;
-          ctx.beginPath();
-          ctx.moveTo(lastTrailPt.cx, lastTrailPt.cy);
-          ctx.lineTo(pt.cx, pt.cy);
-          ctx.stroke();
-
-          // Rhythmic perpendicular brush bristle scrub marks
-          brushTick++;
-          if (brushTick % 2 === 0) {
-            const dx = pt.cx - lastTrailPt.cx;
-            const dy = pt.cy - lastTrailPt.cy;
-            const len = Math.max(1, Math.hypot(dx, dy));
-            const nx = -dy / len;
-            const ny = dx / len;
-            ctx.strokeStyle = 'rgba(218, 246, 255, 0.92)';
-            ctx.lineWidth = 3.2;
-            ctx.beginPath();
-            ctx.moveTo(pt.cx - nx * 16, pt.cy - ny * 16);
-            ctx.lineTo(pt.cx + nx * 16, pt.cy + ny * 16);
-            ctx.stroke();
-          }
-        } else {
-          // Subtle natural stone slide track
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
-          ctx.lineWidth = 9;
-          ctx.beginPath();
-          ctx.moveTo(lastTrailPt.cx, lastTrailPt.cy);
-          ctx.lineTo(pt.cx, pt.cy);
-          ctx.stroke();
-        }
-        ctx.restore();
+        drawTrailSegment(lastTrailPt, pt, sweeping);
         trailTex.needsUpdate = true;
         lastTrailPt = pt;
       }
@@ -254,50 +252,13 @@ export function createSweeperEffects(scene) {
 
   function paintStaticTrail(points) {
     if (!points || points.length < 2) return;
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    brushTick = 0;
     for (let i = 1; i < points.length; i++) {
       const a = worldToCanvas(points[i - 1].x, points[i - 1].z);
       const b = worldToCanvas(points[i].x, points[i].z);
-      if (points[i].sweeping) {
-        ctx.strokeStyle = 'rgba(72, 182, 245, 0.62)';
-        ctx.lineWidth = 28;
-        ctx.beginPath();
-        ctx.moveTo(a.cx, a.cy);
-        ctx.lineTo(b.cx, b.cy);
-        ctx.stroke();
-
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
-        ctx.lineWidth = 13;
-        ctx.beginPath();
-        ctx.moveTo(a.cx, a.cy);
-        ctx.lineTo(b.cx, b.cy);
-        ctx.stroke();
-
-        if (i % 2 === 0) {
-          const dx = b.cx - a.cx;
-          const dy = b.cy - a.cy;
-          const len = Math.max(1, Math.hypot(dx, dy));
-          const nx = -dy / len;
-          const ny = dx / len;
-          ctx.strokeStyle = 'rgba(218, 246, 255, 0.94)';
-          ctx.lineWidth = 3.2;
-          ctx.beginPath();
-          ctx.moveTo(b.cx - nx * 16, b.cy - ny * 16);
-          ctx.lineTo(b.cx + nx * 16, b.cy + ny * 16);
-          ctx.stroke();
-        }
-      } else {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-        ctx.lineWidth = 9;
-        ctx.beginPath();
-        ctx.moveTo(a.cx, a.cy);
-        ctx.lineTo(b.cx, b.cy);
-        ctx.stroke();
-      }
+      drawTrailSegment(a, b, points[i].sweeping);
+      lastTrailPt = b;
     }
-    ctx.restore();
     trailTex.needsUpdate = true;
   }
 
@@ -333,6 +294,7 @@ export function createSweeperEffects(scene) {
       p.life -= dt;
       if (p.life <= 0) {
         p.mesh.visible = false;
+        p.mat.opacity = 0;
         continue;
       }
       p.vy -= 2.8 * dt;
@@ -349,12 +311,17 @@ export function createSweeperEffects(scene) {
     ctx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
     trailTex.needsUpdate = true;
     lastTrailPt = null;
+    brushTick = 0;
     broomLeft.visible = false;
     broomRight.visible = false;
+    for (const p of particles) {
+      p.life = 0;
+      p.mat.opacity = 0;
+      p.mesh.visible = false;
+    }
   }
 
   function beginNewShot() {
-    // Fade previous trails slightly so the newest brush trail stands out cleanly
     ctx.save();
     ctx.globalCompositeOperation = 'destination-out';
     ctx.fillStyle = 'rgba(0,0,0,0.45)';
@@ -362,6 +329,7 @@ export function createSweeperEffects(scene) {
     ctx.restore();
     trailTex.needsUpdate = true;
     lastTrailPt = null;
+    brushTick = 0;
     broomLeft.visible = false;
     broomRight.visible = false;
   }

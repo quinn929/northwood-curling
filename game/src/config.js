@@ -1,5 +1,5 @@
-// Sheet dimensions, physics parameters, team identities, and palette constants
-// for NORTHWOOD ICE CLUB: Granite & Broom.
+// Sheet dimensions, physics parameters, team identities, calibrated weights,
+// and Last-Rock challenge scenario constants for NORTHWOOD ICE CLUB: Granite & Broom.
 
 export const SHEET = {
   WIDTH: 4.9,
@@ -39,10 +39,10 @@ export const PHYSICS = {
 };
 
 export const WEIGHT_PRESETS = [
-  { id: 'guard', label: 'GUARD', speed: 3.92, targetZ: 3.65, hint: 'Front-zone blocker' },
-  { id: 'draw', label: 'DRAW', speed: 4.48, targetZ: 0.55, hint: 'Top 4-ft / 8-ft' },
-  { id: 'tee', label: 'TEE', speed: 4.61, targetZ: 0.0, hint: 'Center button weight' },
-  { id: 'back', label: 'BACK', speed: 4.82, targetZ: -1.15, hint: 'Behind the tee' },
+  { id: 'guard', label: 'GUARD', speed: 3.87, targetZ: 3.65, hint: 'Front-zone blocker' },
+  { id: 'draw', label: 'DRAW', speed: 4.36, targetZ: 0.55, hint: 'Top 4-ft / 8-ft' },
+  { id: 'tee', label: 'TEE', speed: 4.45, targetZ: 0.0, hint: 'Center button weight' },
+  { id: 'back', label: 'BACK', speed: 4.61, targetZ: -1.15, hint: 'Behind the tee' },
   { id: 'takeout', label: 'TAKE-OUT', speed: 6.85, targetZ: -8.0, hint: 'Fast hit & clear' },
 ];
 
@@ -78,6 +78,40 @@ export const MATCH_DEFAULTS = {
   ENDS: 4,
   STONES_PER_TEAM: 6,
   FGZ_STONES: 4,
+};
+
+export const CHALLENGE_SCENARIO = {
+  end: 4,
+  totalEnds: 4,
+  hammer: 'red',
+  stonesThrownInEnd: 11,
+  priorScores: {
+    red: [2, 0, 0, null],
+    gold: [0, 1, 1, null],
+  },
+  down1Scores: {
+    red: [2, 0, 0, null],
+    gold: [0, 1, 2, null],
+  },
+  stones: [
+    { id: 'p1', team: 'gold', x: 0.14, z: 3.10 },
+    { id: 'p2', team: 'gold', x: 0.34, z: 0.18 },
+    { id: 'p3', team: 'red', x: -0.78, z: -0.24 },
+    { id: 'p4', team: 'red', x: 0.88, z: 0.96 },
+    { id: 'p5', team: 'gold', x: -1.24, z: 0.45 },
+  ],
+  drill: {
+    aimX: -0.98,
+    speed: 4.29,
+    turn: 1,
+    sweepStart: 2.30,
+    sweepEnd: 3.50,
+  },
+  freeDefault: {
+    aimX: -1.00,
+    speed: 4.45,
+    turn: 1,
+  },
 };
 
 export const PALETTE = {

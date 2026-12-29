@@ -1,17 +1,18 @@
-// Smoothly damped broadcast, overhead-house, and follow-delivery camera modes.
+// Smoothly damped broadcast, tactical house-angle, overhead, and follow-delivery camera modes.
 
 import * as THREE from 'three';
 
 export const CAMERA_MODES = [
-  { id: 'broadcast', label: 'BROADCAST SHEET' },
-  { id: 'overhead', label: 'HOUSE OVERHEAD' },
-  { id: 'follow', label: 'FOLLOW DELIVERY' },
+  { id: 'broadcast', label: 'BROADCAST' },
+  { id: 'tactical', label: 'TACTICAL' },
+  { id: 'overhead', label: 'OVERHEAD' },
+  { id: 'follow', label: 'FOLLOW' },
 ];
 
 export function createCameraRig(camera) {
   let modeIndex = 0;
-  const pos = new THREE.Vector3(1.5, 10.8, 10.2);
-  const target = new THREE.Vector3(0, 0, 1.5);
+  const pos = new THREE.Vector3(1.45, 11.4, 11.6);
+  const target = new THREE.Vector3(0, 0, 2.15);
   const desiredPos = new THREE.Vector3();
   const desiredTarget = new THREE.Vector3();
 
@@ -40,9 +41,15 @@ export function createCameraRig(camera) {
     const mode = CAMERA_MODES[modeIndex].id;
 
     if (mode === 'overhead' || phase === 'end_summary' || phase === 'match_over') {
-      desiredPos.set(0.0, 9.2, 2.35);
-      desiredTarget.set(0.0, 0.0, 0.35);
+      desiredPos.set(0.0, 8.9, 2.1);
+      desiredTarget.set(0.0, 0.0, 0.25);
       return 36;
+    }
+
+    if (mode === 'tactical') {
+      desiredPos.set(3.65, 10.35, 3.07);
+      desiredTarget.set(0.0, 0.0, 2.22);
+      return 33;
     }
 
     if (mode === 'follow' && phase === 'delivery' && activeStone && activeStone.active) {
@@ -52,7 +59,7 @@ export function createCameraRig(camera) {
       return 40;
     }
 
-    // Default high-angle broadcast sheet framing the house, FGZ, hog line, and timber arena
+    // Default longitudinal broadcast sheet view ideal for left/right aiming
     desiredPos.set(1.45, 11.4, 11.6);
     desiredTarget.set(0.0, 0.0, 2.15);
     return 40;

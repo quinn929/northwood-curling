@@ -1,5 +1,5 @@
 // Fixed-step curling physics: pebbled-ice deceleration, late-break curl,
-// sweeping drag/curl reduction, stone-stone elastic collisions, and trajectory prediction.
+// sweeping drag/curl reduction with stamina, elastic collisions, and solver predictions.
 
 import { PHYSICS, SHEET, STONE } from './config.js';
 
@@ -29,6 +29,26 @@ export function isAnyStoneMoving(stones) {
   for (const s of stones) {
     if (!s.active) continue;
     if (Math.hypot(s.vx, s.vz) > PHYSICS.STOP_SPEED) return true;
+  }
+  return false;
+}
+
+export function stepTime(stepIndex) {
+  return stepIndex * PHYSICS.FIXED_DT;
+}
+
+export function isSweepPlanActive(plan, stone, t, hasCollided = false) {
+  if (!plan || plan.type === 'none') return false;
+  if (plan.stopOnCollision !== false && hasCollided) return false;
+
+  if (plan.type === 'window') {
+    return t > plan.startT && t < plan.endT;
+  }
+  if (plan.type === 'zRange') {
+    return Boolean(stone && stone.active && stone.z > plan.minZ && stone.z < plan.maxZ);
+  }
+  if (plan.type === 'hold') {
+    return Boolean(plan.active);
   }
   return false;
 }
@@ -197,11 +217,27 @@ export function launchVelocity(aimX, speed) {
   };
 }
 
-export function simulateShot(existingStones, { team, aimX, speed, turn, sweepFn = null }) {
+export function simulateShot(existingStones, options) {
+  const {
+    team,
+    aimX,
+    speed,
+    turn,
+    sweepFn = null,
+    sweepPlan = null,
+    sweepHeat = PHYSICS.SWEEP_MAX_HEAT,
+    maxSteps = 120 * 14,
+    stopOnStep = null,
+    stopAfterCollisionCount = null,
+    postCollisionSteps = 0,
+    shooterId = 'sim-shooter',
+    sampleEvery = 3,
+  } = options;
+
   const stones = cloneStones(existingStones);
   const { vx, vz } = launchVelocity(aimX, speed);
   const shooter = createStoneBody({
-    id: 'sim-shooter',
+    id: shooterId,
     team,
     x: 0,
     z: SHEET.RELEASE_Z,
@@ -211,32 +247,179 @@ export function simulateShot(existingStones, { team, aimX, speed, turn, sweepFn 
   });
   stones.push(shooter);
 
-  const path = [{ x: shooter.x, z: shooter.z, sweeping: false }];
+  const path = [{ x: shooter.x, z: shooter.z, step: 0, t: 0, sweeping: false }];
+  const allEvents = [];
   let steps = 0;
-  const maxSteps = 120 * 14;
   let collisions = 0;
+  let hasCollided = false;
+  let heat = Math.max(0, Math.min(PHYSICS.SWEEP_MAX_HEAT, sweepHeat));
+  let postStepsLeft = -1;
 
   while (steps < maxSteps && isAnyStoneMoving(stones)) {
-    const t = steps * PHYSICS.FIXED_DT;
-    const sweeping = sweepFn ? sweepFn(shooter, t) : false;
-    const events = stepPhysics(stones, PHYSICS.FIXED_DT, {
+    const t = stepTime(steps);
+    const wantSweep = sweepFn
+      ? Boolean(sweepFn(shooter, t, hasCollided, heat))
+      : isSweepPlanActive(sweepPlan, shooter, t, hasCollided);
+    const sweeping = wantSweep && heat > 1e-4 && shooter.active;
+
+    if (sweeping) {
+      heat = Math.max(0, heat - PHYSICS.SWEEP_DRAIN_PER_SEC * PHYSICS.FIXED_DT);
+    } else {
+      heat = Math.min(PHYSICS.SWEEP_MAX_HEAT, heat + PHYSICS.SWEEP_RECOVER_PER_SEC * PHYSICS.FIXED_DT);
+    }
+
+    const stepEvents = stepPhysics(stones, PHYSICS.FIXED_DT, {
       sweeping,
       activeStoneId: shooter.id,
     });
-    for (const ev of events) {
-      if (ev.type === 'collision') collisions++;
-    }
-    if (steps % 4 === 0 && shooter.active) {
-      path.push({ x: shooter.x, z: shooter.z, sweeping });
-    }
     steps++;
+
+    for (const ev of stepEvents) {
+      allEvents.push({ step: steps, ...ev });
+      if (ev.type === 'collision') {
+        collisions++;
+        hasCollided = true;
+      }
+    }
+
+    if (shooter.active && (steps % sampleEvery === 0 || (stopOnStep !== null && steps >= stopOnStep))) {
+      path.push({ x: shooter.x, z: shooter.z, step: steps, t: stepTime(steps), sweeping });
+    }
+
+    if (stopOnStep !== null && steps >= stopOnStep) {
+      break;
+    }
+
+    if (stopAfterCollisionCount !== null && collisions >= stopAfterCollisionCount) {
+      if (postStepsLeft < 0) postStepsLeft = postCollisionSteps;
+      if (postStepsLeft <= 0) break;
+      postStepsLeft--;
+    }
   }
 
-  // Hog line check on simulated shooter
-  if (shooter.active && !shooter.crossedHog) {
+  // Ensure exact final resting point is appended
+  if (shooter.active) {
+    const last = path[path.length - 1];
+    if (!last || Math.hypot(last.x - shooter.x, last.z - shooter.z) > 0.002) {
+      path.push({ x: shooter.x, z: shooter.z, step: steps, t: stepTime(steps), sweeping: false });
+    }
+  }
+
+  const endedEarly = stopOnStep !== null && steps >= stopOnStep;
+  const stoppedAtCollision = stopAfterCollisionCount !== null && collisions >= stopAfterCollisionCount;
+  if (!endedEarly && !stoppedAtCollision && shooter.active && !shooter.crossedHog) {
     shooter.active = false;
     shooter.hogged = true;
   }
 
-  return { stones, shooter, path, collisions };
+  return {
+    stones,
+    shooter,
+    path,
+    events: allEvents,
+    collisions,
+    steps,
+    finalHeat: heat,
+    time: stepTime(steps),
+  };
+}
+
+export function predictRemainingPath(
+  currentStones,
+  activeStoneId,
+  {
+    startStep = null,
+    shotTime = 0,
+    sweepHeat = PHYSICS.SWEEP_MAX_HEAT,
+    sweepPlan = null,
+    maxSteps = 120 * 14,
+    sampleEvery = 3,
+    alreadyCollided = false,
+  } = {}
+) {
+  const stones = cloneStones(currentStones);
+  const active = stones.find((s) => s.id === activeStoneId) || null;
+  const baseStep = Number.isInteger(startStep) ? startStep : Math.round(shotTime / PHYSICS.FIXED_DT);
+  if (!active || !active.active) {
+    return {
+      path: [],
+      finalStone: active,
+      stones,
+      events: [],
+      collisions: 0,
+      hogged: false,
+      through: false,
+      board: false,
+      steps: baseStep,
+      time: stepTime(baseStep),
+      finalHeat: sweepHeat,
+    };
+  }
+
+  const path = [{ x: active.x, z: active.z, step: baseStep, t: stepTime(baseStep), sweeping: false }];
+  const allEvents = [];
+  let steps = 0;
+  let collisions = 0;
+  let hasCollided = alreadyCollided;
+  let heat = Math.max(0, Math.min(PHYSICS.SWEEP_MAX_HEAT, sweepHeat));
+
+  while (steps < maxSteps && isAnyStoneMoving(stones)) {
+    const absStep = baseStep + steps;
+    const t = stepTime(absStep);
+    const wantSweep = isSweepPlanActive(sweepPlan, active, t, hasCollided);
+    const sweeping = wantSweep && heat > 1e-4 && active.active;
+
+    if (sweeping) {
+      heat = Math.max(0, heat - PHYSICS.SWEEP_DRAIN_PER_SEC * PHYSICS.FIXED_DT);
+    } else {
+      heat = Math.min(PHYSICS.SWEEP_MAX_HEAT, heat + PHYSICS.SWEEP_RECOVER_PER_SEC * PHYSICS.FIXED_DT);
+    }
+
+    const stepEvents = stepPhysics(stones, PHYSICS.FIXED_DT, {
+      sweeping,
+      activeStoneId: active.id,
+    });
+    steps++;
+
+    for (const ev of stepEvents) {
+      allEvents.push({ step: absStep + 1, ...ev });
+      if (ev.type === 'collision') {
+        collisions++;
+        hasCollided = true;
+      }
+    }
+
+    if (active.active && steps % sampleEvery === 0) {
+      path.push({ x: active.x, z: active.z, step: baseStep + steps, t: stepTime(baseStep + steps), sweeping });
+    }
+  }
+
+  if (active.active) {
+    const last = path[path.length - 1];
+    if (!last || Math.hypot(last.x - active.x, last.z - active.z) > 0.002) {
+      path.push({ x: active.x, z: active.z, step: baseStep + steps, t: stepTime(baseStep + steps), sweeping: false });
+    }
+  }
+
+  const through = Boolean(active.outOfBounds && active.z < SHEET.BACK_Z - STONE.RADIUS);
+  const board = Boolean(active.outOfBounds && Math.abs(active.x) >= SHEET.HALF_W - STONE.RADIUS);
+  const hogged = Boolean((active.active && !active.crossedHog) || active.hogged);
+  if (hogged) {
+    active.active = false;
+    active.hogged = true;
+  }
+
+  return {
+    path,
+    finalStone: active,
+    stones,
+    events: allEvents,
+    collisions,
+    hogged,
+    through,
+    board,
+    steps: baseStep + steps,
+    time: stepTime(baseStep + steps),
+    finalHeat: heat,
+  };
 }
