@@ -1,0 +1,6 @@
+[
+  { "name": "1-sheet-play.jpg", "query": "?shot=play&seed=1" },
+  { "name": "2-aim-curl.jpg", "query": "?shot=aim&seed=1" },
+  { "name": "3-takeout.jpg", "query": "?shot=takeout&seed=1" },
+  { "name": "4-end-summary.jpg", "query": "?shot=end&seed=1" }
+]
