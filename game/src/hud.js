@@ -1,1035 +1,594 @@
-// Restrained deep-pine and brass broadcast HUD:
-// cached scoreboard, dual-phase bottom bar (aim controls vs read-only delivery telemetry),
-// responsive 1024px layout, Last-Rock menu, and caliper measurement summary.
+// High-readability deep-pine & brass broadcast HUD: scoreboard with Hammer chip,
+// tactical Last-Rock card, optional Coach outcome previews, PERF toggle, and caliper card.
 
 import { TEAMS, WEIGHT_BOUNDS, WEIGHT_PRESETS } from './config.js';
 import { currentThrowTeam, evaluateHouseScore, isChallengeMode, stonesRemainingForTeam } from './rules.js';
 
 const HAMMER_SVG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:-2px;flex-shrink:0;"><path d="M9.8 1.5l4.7 4.7-1.6 1.6-1.2-1.2-6.8 6.8-1.8-1.8 6.8-6.8-1.3-1.3 1.2-2zM2.2 6.2l3.1-3.1 2.2 2.2-1.4 1.4-1.7-1.7-1.1 1.1 1.7 1.7-1.1 1.1-1.7-2.7z"/></svg>`;
 
-function injectStyles() {
-  if (document.getElementById('northwood-hud-styles')) return;
-  const style = document.createElement('style');
-  style.id = 'northwood-hud-styles';
-  style.textContent = `
-    .nw-hud {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      padding: 12px 14px;
-      pointer-events: none;
-    }
-    .nw-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 12px;
-    }
-    .nw-board {
-      pointer-events: auto;
-      background: linear-gradient(180deg, rgba(16, 42, 32, 0.94), rgba(11, 28, 21, 0.94));
-      border: 1.5px solid #c9a452;
-      border-radius: 10px;
-      padding: 7px 13px;
-      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
-      display: flex;
-      align-items: center;
-      gap: 14px;
-    }
-    .nw-club-badge {
-      display: flex;
-      flex-direction: column;
-      border-right: 1px solid rgba(201, 164, 82, 0.35);
-      padding-right: 13px;
-    }
-    .nw-club-title {
-      font-size: 10px;
-      letter-spacing: 1.4px;
-      color: #d7b25f;
-      font-weight: 700;
-      white-space: nowrap;
-    }
-    .nw-end-readout {
-      font-size: 20px;
-      font-weight: 800;
-      color: #f8f4e8;
-      letter-spacing: 0.4px;
-      line-height: 1.15;
-      white-space: nowrap;
-    }
-    .nw-hammer-pill {
-      margin-top: 3px;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 10px;
-      font-weight: 800;
-      letter-spacing: 0.6px;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.08);
-      color: #f6eed8;
-      white-space: nowrap;
-    }
-    .nw-grid {
-      border-collapse: collapse;
-      font-size: 12px;
-      text-align: center;
-    }
-    .nw-grid th {
-      color: #aec2b6;
-      font-size: 10px;
-      font-weight: 700;
-      padding: 1px 7px 3px;
-      border-bottom: 1px solid rgba(201, 164, 82, 0.25);
-    }
-    .nw-grid td {
-      padding: 2px 7px;
-      font-weight: 700;
-      font-variant-numeric: tabular-nums;
-    }
-    .nw-team-cell {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      text-align: left;
-      min-width: 82px;
-    }
-    .nw-dot {
-      width: 11px;
-      height: 11px;
-      border-radius: 50%;
-      border: 2px solid #f7f4eb;
-      flex-shrink: 0;
-    }
-    .nw-tot {
-      background: rgba(201, 164, 82, 0.2);
-      color: #ffe399;
-      font-size: 17px;
-      font-weight: 900;
-      border-radius: 4px;
-      min-width: 28px;
-    }
-    .nw-pips {
-      display: flex;
-      gap: 3px;
-      align-items: center;
-      padding-left: 4px;
-    }
-    .nw-pip {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      border: 1px solid rgba(255, 255, 255, 0.48);
-    }
-    .nw-pip.empty { opacity: 0.2; }
-    .nw-status-box {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-end;
-      gap: 6px;
-    }
-    .nw-shot-card {
-      background: linear-gradient(180deg, rgba(16, 42, 32, 0.94), rgba(10, 26, 20, 0.94));
-      border: 1.5px solid #c9a452;
-      border-radius: 9px;
-      padding: 6px 14px;
-      text-align: right;
-      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38);
-    }
-    .nw-shot-kicker {
-      font-size: 10px;
-      font-weight: 800;
-      letter-spacing: 1.1px;
-      color: #d7b25f;
-      white-space: nowrap;
-    }
-    .nw-shot-main {
-      font-size: 15px;
-      font-weight: 800;
-      letter-spacing: 0.4px;
-      color: #f8f4e8;
-      white-space: nowrap;
-    }
-    .nw-toast {
-      background: rgba(168, 42, 36, 0.94);
-      border: 1px solid #ffd88a;
-      color: #fffaf0;
-      padding: 4px 11px;
-      border-radius: 6px;
-      font-size: 11px;
-      font-weight: 800;
-      letter-spacing: 0.5px;
-      display: none;
-      max-width: 340px;
-      text-align: right;
-    }
-    .nw-dock-wrap {
-      display: flex;
-      justify-content: center;
-      width: 100%;
-    }
-    .nw-dock {
-      pointer-events: auto;
-      max-width: calc(100vw - 24px);
-      background: linear-gradient(180deg, rgba(16, 42, 32, 0.94), rgba(10, 26, 20, 0.96));
-      border: 1.5px solid rgba(201, 164, 82, 0.88);
-      border-radius: 11px;
-      padding: 7px 12px;
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      align-items: center;
-      gap: 7px 11px;
-      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
-    }
-    .nw-dock.telemetry {
-      flex-wrap: nowrap;
-      padding: 8px 16px;
-      gap: 0;
-    }
-    .nw-tel-cell {
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      padding: 0 15px;
-      border-right: 1px solid rgba(201, 164, 82, 0.28);
-      min-width: 132px;
-    }
-    .nw-tel-cell:first-child { padding-left: 4px; }
-    .nw-tel-cell:last-child { border-right: none; padding-right: 4px; }
-    .nw-tel-kicker {
-      font-size: 9px;
-      font-weight: 800;
-      letter-spacing: 1.1px;
-      color: #c9a452;
-      white-space: nowrap;
-      margin-bottom: 2px;
-    }
-    .nw-tel-val {
-      font-size: 13px;
-      font-weight: 800;
-      color: #f8f4e8;
-      white-space: nowrap;
-    }
-    .nw-tel-val.cyan { color: #67dcff; }
-    .nw-tel-val.gold { color: #ffe08a; }
-    .nw-group {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-    }
-    .nw-label {
-      font-size: 10px;
-      font-weight: 800;
-      letter-spacing: 0.8px;
-      color: #d7b25f;
-      white-space: nowrap;
-    }
-    .nw-speed-readout {
-      font-size: 11px;
-      font-weight: 800;
-      color: #ffe399;
-      min-width: 92px;
-      white-space: nowrap;
-      font-variant-numeric: tabular-nums;
-    }
-    .nw-aim-readout {
-      font-size: 11px;
-      font-weight: 800;
-      color: #9ce6ff;
-      background: rgba(0, 0, 0, 0.28);
-      border: 1px solid rgba(78, 198, 255, 0.35);
-      border-radius: 5px;
-      padding: 3px 6px;
-      min-width: 78px;
-      text-align: center;
-      white-space: nowrap;
-      font-variant-numeric: tabular-nums;
-    }
-    .nw-drill-pill {
-      background: rgba(201, 164, 82, 0.14);
-      border: 1px solid rgba(201, 164, 82, 0.5);
-      border-radius: 7px;
-      padding: 4px 10px;
-      font-size: 11px;
-      font-weight: 700;
-      color: #f7eed6;
-      white-space: nowrap;
-    }
-    .nw-btn {
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(215, 178, 95, 0.35);
-      color: #f2ede0;
-      padding: 5px 8px;
-      border-radius: 6px;
-      font-size: 11px;
-      font-weight: 700;
-      white-space: nowrap;
-      cursor: pointer;
-      transition: background 0.12s, border-color 0.12s;
-    }
-    .nw-btn:hover:not(:disabled) { background: rgba(215, 178, 95, 0.22); }
-    .nw-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .nw-btn.active {
-      background: #c9a452;
-      color: #13251d;
-      border-color: #f7df9d;
-    }
-    .nw-btn.throw {
-      background: linear-gradient(180deg, #cf3f36, #a4241d);
-      border-color: #ff9c8a;
-      color: #fff;
-      padding: 6px 12px;
-      font-weight: 800;
-      letter-spacing: 0.5px;
-    }
-    .nw-btn.throw.gold {
-      background: linear-gradient(180deg, #e7ae2d, #b87e10);
-      border-color: #ffe399;
-      color: #1c1607;
-    }
-    .nw-sweep-bar {
-      width: 96px;
-      height: 8px;
-      background: rgba(0, 0, 0, 0.45);
-      border: 1px solid rgba(215, 178, 95, 0.45);
-      border-radius: 999px;
-      overflow: hidden;
-    }
-    .nw-sweep-bar.compact { width: 64px; }
-    .nw-sweep-fill {
-      height: 100%;
-      width: 100%;
-      background: linear-gradient(90deg, #3ec5ff, #c9f3ff);
-      transition: width 0.05s linear;
-    }
-    .nw-sweep-fill.active {
-      box-shadow: 0 0 8px #4ed2ff;
-    }
-    .nw-slider {
-      width: 78px;
-      accent-color: #d7b25f;
-      cursor: pointer;
-    }
-    .nw-overlay {
-      position: absolute;
-      inset: 0;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      background: rgba(8, 19, 15, 0.58);
-      pointer-events: auto;
-    }
-    .nw-overlay.open { display: flex; }
-    .nw-card {
-      background: linear-gradient(180deg, #143327, #0c2119);
-      border: 2px solid #d7b25f;
-      border-radius: 14px;
-      padding: 22px 28px;
-      max-width: 580px;
-      width: 92%;
-      text-align: center;
-      box-shadow: 0 24px 58px rgba(0, 0, 0, 0.68);
-    }
-    .nw-card h1 {
-      font-size: 27px;
-      letter-spacing: 1px;
-      color: #f8f2e1;
-      margin-bottom: 3px;
-    }
-    .nw-card .sub {
-      font-size: 11px;
-      letter-spacing: 1.8px;
-      color: #d7b25f;
-      font-weight: 700;
-      margin-bottom: 12px;
-    }
-    .nw-card p {
-      font-size: 13px;
-      line-height: 1.48;
-      color: #dce6df;
-      margin-bottom: 14px;
-    }
-    .nw-mode-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 9px;
-      margin-bottom: 12px;
-      text-align: left;
-    }
-    .nw-mode-tile {
-      background: rgba(255, 255, 255, 0.05);
-      border: 1.5px solid rgba(215, 178, 95, 0.35);
-      border-radius: 9px;
-      padding: 10px 12px;
-      cursor: pointer;
-      color: #f2ede0;
-      transition: background 0.12s, border-color 0.12s;
-    }
-    .nw-mode-tile:hover { background: rgba(215, 178, 95, 0.14); }
-    .nw-mode-tile.active {
-      background: rgba(201, 164, 82, 0.2);
-      border-color: #f5d882;
-    }
-    .nw-mode-title {
-      font-size: 12px;
-      font-weight: 800;
-      letter-spacing: 0.4px;
-      color: #ffe399;
-      margin-bottom: 2px;
-    }
-    .nw-mode-desc {
-      font-size: 11px;
-      color: #c8dad0;
-      line-height: 1.3;
-    }
-    .nw-row {
-      display: flex;
-      justify-content: center;
-      gap: 8px;
-      flex-wrap: wrap;
-      margin-bottom: 12px;
-    }
-    .nw-cta {
-      background: linear-gradient(180deg, #dfc06f, #b58d34);
-      color: #12241c;
-      border: none;
-      border-radius: 8px;
-      padding: 9px 20px;
-      font-size: 14px;
-      font-weight: 800;
-      letter-spacing: 0.6px;
-      cursor: pointer;
-    }
-    .nw-cta:hover { filter: brightness(1.07); }
-    .nw-caliper {
-      position: absolute;
-      right: 16px;
-      top: 102px;
-      background: linear-gradient(180deg, rgba(16, 42, 32, 0.96), rgba(10, 26, 20, 0.96));
-      border: 1.5px solid #d7b25f;
-      border-radius: 10px;
-      padding: 13px 16px;
-      pointer-events: auto;
-      display: none;
-      width: 286px;
-      box-shadow: 0 14px 32px rgba(0,0,0,0.52);
-    }
-    .nw-caliper.open { display: block; }
-    .nw-caliper-tier {
-      display: inline-block;
-      font-size: 10px;
-      font-weight: 800;
-      letter-spacing: 1px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: rgba(201, 164, 82, 0.22);
-      border: 1px solid #d7b25f;
-      color: #ffe399;
-      margin-bottom: 6px;
-    }
-    .nw-caliper-margin {
-      background: rgba(0, 0, 0, 0.28);
-      border-left: 3px solid #f0c954;
-      padding: 5px 8px;
-      border-radius: 4px;
-      font-size: 11px;
-      color: #f6eed8;
-      margin: 7px 0;
-      font-variant-numeric: tabular-nums;
-    }
-    .nw-caliper-actions {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      margin-top: 9px;
-    }
-    .nw-caliper-subrow {
-      display: flex;
-      gap: 6px;
-    }
-    .nw-caliper-subrow .nw-btn { flex: 1; text-align: center; }
-
-    @media (max-width: 1140px) {
-      .nw-board { padding: 6px 10px; gap: 10px; }
-      .nw-end-readout { font-size: 17px; }
-      .nw-grid th, .nw-grid td { padding: 2px 5px; }
-      .nw-dock { padding: 6px 10px; gap: 6px 8px; }
-      .nw-tel-cell { padding: 0 10px; min-width: 112px; }
-      .nw-tel-val { font-size: 12px; }
-      .nw-caliper { width: 256px; right: 12px; top: 96px; }
-    }
-  `;
-  document.head.appendChild(style);
-}
-
-function nearestPresetInfo(speed) {
+function nearestPresetInfo(speed, mode = '') {
+  if (mode === 'challenge_drill') return 'LOCKED DRILL';
   let best = WEIGHT_PRESETS[0];
-  let bestDiff = Infinity;
+  let bd = Infinity;
   for (const p of WEIGHT_PRESETS) {
     const d = Math.abs(p.speed - speed);
-    if (d < bestDiff) {
-      bestDiff = d;
+    if (d < bd) {
+      bd = d;
       best = p;
     }
   }
-  if (bestDiff <= 0.04) return best.label;
-  if (speed < WEIGHT_PRESETS[1].speed && speed > WEIGHT_PRESETS[0].speed + 0.15) return 'SHORT';
+  if (bd <= 0.04) return best.label;
+  if (speed < WEIGHT_PRESETS[1].speed && speed > WEIGHT_PRESETS[0].speed + 0.15) return 'SHORT DRAW';
   if (speed > WEIGHT_PRESETS[3].speed + 0.06 && speed < 5.6) return 'TAP';
   return best.label;
 }
 
-export function createHud(container, callbacks) {
-  injectStyles();
+const fmtAim = (x) => {
+  const c = Math.abs(x) < 0.005 ? 0 : x;
+  return `AIM ${c > 0 ? '+' : ''}${c.toFixed(2)} m`;
+};
 
-  container.innerHTML = `
-    <div class="nw-hud">
-      <div class="nw-top">
-        <div class="nw-board" id="nw-scoreboard">
-          <div class="nw-club-badge">
-            <div class="nw-club-title">NORTHWOOD · SHEET B</div>
-            <div class="nw-end-readout" id="nw-end-text">END 1 / 4</div>
-            <div class="nw-hammer-pill" id="nw-hammer-pill"></div>
-          </div>
-          <table class="nw-grid" id="nw-score-table"></table>
+const fmtSigned = (x) => {
+  const c = Math.abs(x) < 0.005 ? 0 : x;
+  return `${c > 0 ? '+' : ''}${c.toFixed(2)} m`;
+};
+
+export function createHud(container, cb) {
+  container.innerHTML = `<div class="nw-hud">
+    <div class="nw-top">
+      <div class="nw-board" id="nw-scoreboard">
+        <div class="nw-club-badge">
+          <div class="nw-club-title">NORTHWOOD · SHEET B</div>
+          <div class="nw-end-readout" id="nw-end-text">END 1 / 4</div>
+          <div class="nw-hammer-pill" id="nw-hammer-pill"></div>
         </div>
-        <div class="nw-status-box">
-          <div class="nw-shot-card">
-            <div class="nw-shot-kicker" id="nw-shot-kicker">STONE 1 / 12</div>
-            <div class="nw-shot-main" id="nw-shot-main">HOUSE OPEN</div>
-          </div>
-          <div class="nw-toast" id="nw-toast"></div>
-        </div>
+        <table class="nw-grid" id="nw-score-table"></table>
       </div>
-
-      <div class="nw-caliper" id="nw-caliper">
-        <div class="nw-caliper-tier" id="nw-caliper-tier">END MEASUREMENT</div>
-        <div id="nw-caliper-title" style="font-size:18px;font-weight:900;color:#fff;line-height:1.15;">RED SCORES +2</div>
-        <div id="nw-caliper-score" style="font-size:12px;font-weight:700;color:#ffe399;margin-top:2px;"></div>
-        <div class="nw-caliper-margin" id="nw-caliper-margin" style="display:none;"></div>
-        <div id="nw-caliper-detail" style="font-size:12px;color:#d7e3dc;line-height:1.35;margin-top:4px;"></div>
-        <div class="nw-caliper-actions">
-          <button class="nw-cta" id="nw-primary-end-btn" style="width:100%;padding:8px 10px;font-size:13px;">NEXT END →</button>
-          <div class="nw-caliper-subrow">
-            <button class="nw-btn" id="nw-secondary-end-btn">FREE CHALLENGE</button>
-            <button class="nw-btn" id="nw-menu-end-btn">MENU</button>
-          </div>
+      <div class="nw-status-box">
+        <div class="nw-shot-card">
+          <div class="nw-shot-kicker" id="nw-shot-kicker">STONE 1 / 12</div>
+          <div class="nw-shot-main" id="nw-shot-main">HOUSE OPEN</div>
+          <div class="nw-shot-sub" id="nw-shot-sub" style="display:none;"></div>
         </div>
+        <div class="nw-toast" id="nw-toast"></div>
       </div>
-
-      <div class="nw-dock-wrap">
-        <div class="nw-dock" id="nw-dock-aim">
-          <div class="nw-group" id="nw-aim-controls">
-            <span class="nw-label">WEIGHT</span>
-            <div id="nw-preset-btns" class="nw-group"></div>
-            <input id="nw-weight-slider" class="nw-slider" type="range" min="${WEIGHT_BOUNDS.MIN_SPEED}" max="${WEIGHT_BOUNDS.MAX_SPEED}" step="0.01" value="4.45" />
-            <span id="nw-weight-val" class="nw-speed-readout">4.45 m/s · TEE</span>
-            <span id="nw-aim-val" class="nw-aim-readout">AIM -1.00 m</span>
-          </div>
-          <div class="nw-group" id="nw-turn-controls">
-            <span class="nw-label">CURL</span>
-            <button class="nw-btn active" id="nw-turn-in">IN-TURN ↻</button>
-            <button class="nw-btn" id="nw-turn-out">OUT-TURN ↺</button>
-          </div>
-          <div class="nw-drill-pill" id="nw-drill-info" style="display:none;"></div>
-          <div class="nw-group">
-            <span class="nw-label">SWEEP</span>
-            <div class="nw-sweep-bar compact"><div class="nw-sweep-fill" id="nw-aim-sweep-fill"></div></div>
-          </div>
-          <div class="nw-group">
-            <button class="nw-btn throw" id="nw-throw-btn">THROW [ENTER]</button>
-            <button class="nw-btn" id="nw-retry-btn" title="Retry / Reset [R]">RETRY</button>
-            <button class="nw-btn" id="nw-cam-btn" title="Cycle Camera [C]">CAM</button>
-            <button class="nw-btn" id="nw-mute-btn" title="Mute [N]">AUDIO</button>
-            <button class="nw-btn" id="nw-menu-btn" title="Main Menu">MENU</button>
-          </div>
-        </div>
-
-        <div class="nw-dock telemetry" id="nw-dock-delivery" style="display:none;">
-          <div class="nw-tel-cell">
-            <div class="nw-tel-kicker" id="nw-tel-team">RED DELIVERY</div>
-            <div class="nw-tel-val" id="nw-tel-launch">4.29 m/s · IN-TURN</div>
-          </div>
-          <div class="nw-tel-cell">
-            <div class="nw-tel-kicker" id="nw-tel-sweep-kicker">SWEEP · 100%</div>
-            <div class="nw-sweep-bar" style="margin-top:3px;"><div class="nw-sweep-fill" id="nw-del-sweep-fill"></div></div>
-          </div>
-          <div class="nw-tel-cell">
-            <div class="nw-tel-kicker">NO SWEEP</div>
-            <div class="nw-tel-val gold" id="nw-tel-nosweep">—</div>
-          </div>
-          <div class="nw-tel-cell">
-            <div class="nw-tel-kicker" id="nw-tel-proj-kicker">PROJECTED FINISH</div>
-            <div class="nw-tel-val cyan" id="nw-tel-proj">—</div>
-          </div>
-          <div class="nw-tel-cell">
-            <div class="nw-tel-kicker">SPACE</div>
-            <div class="nw-tel-val" id="nw-tel-cue">Hold to sweep</div>
-          </div>
+    </div>
+    <div class="nw-caliper" id="nw-caliper">
+      <div class="nw-caliper-tier" id="nw-caliper-tier">END MEASUREMENT</div>
+      <div class="nw-caliper-bigscore" id="nw-caliper-bigscore">—</div>
+      <div class="nw-caliper-title" id="nw-caliper-title">—</div>
+      <div class="nw-caliper-score" id="nw-caliper-score"></div>
+      <div class="nw-caliper-margin" id="nw-caliper-margin" style="display:none;"></div>
+      <div class="nw-caliper-detail" id="nw-caliper-detail"></div>
+      <div class="nw-caliper-actions">
+        <button class="nw-cta" id="nw-primary-end-btn" style="width:100%;padding:8px 10px;font-size:13px;">NEXT END →</button>
+        <div class="nw-caliper-subrow">
+          <button class="nw-btn" id="nw-secondary-end-btn">FREE CHALLENGE</button>
+          <button class="nw-btn" id="nw-menu-end-btn">MENU</button>
         </div>
       </div>
     </div>
-
-    <div class="nw-overlay" id="nw-title-overlay">
-      <div class="nw-card">
-        <div class="sub">EST. 1924 · NORDIC TIMBER RINK · SHEET B</div>
-        <h1>NORTHWOOD ICE CLUB</h1>
-        <p><strong>Granite &amp; Broom</strong> — Calibrated curling physics, real sweep timing, and tactical Hammer endings on pebbled frost ice.</p>
-        <div class="nw-mode-grid">
-          <button class="nw-mode-tile active" data-mode="challenge_drill" id="nw-tile-drill">
-            <div class="nw-mode-title">LAST-ROCK SWEEP DRILL</div>
-            <div class="nw-mode-desc">End 4/4, tied 2–2. Locked 4.29 m/s short draw — time SPACE to curl into the button.</div>
-          </button>
-          <button class="nw-mode-tile" data-mode="challenge_free" id="nw-tile-free">
-            <div class="nw-mode-title">LAST-ROCK FREE CHALLENGE</div>
-            <div class="nw-mode-desc">Full control on End 4/4. Find +1 draw, +2 raise takeout, or +3 controlled tap.</div>
-          </button>
-          <button class="nw-mode-tile" data-mode="ai" id="nw-tile-ai">
-            <div class="nw-mode-title">MATCH VS AI SKIP</div>
-            <div class="nw-mode-desc">4 or 6 ends with FGZ protection, Hammer transfer, and planned-sweep AI.</div>
-          </button>
-          <button class="nw-mode-tile" data-mode="local2p" id="nw-tile-2p">
-            <div class="nw-mode-title">2P LOCAL HOT-SEAT</div>
-            <div class="nw-mode-desc">Play both Red &amp; Gold on one keyboard with full rules and end measurement.</div>
-          </button>
+    <div class="nw-dock-wrap">
+      <div class="nw-dock" id="nw-dock-aim">
+        <div class="nw-group" id="nw-aim-controls">
+          <span class="nw-label">WEIGHT</span>
+          <div id="nw-preset-btns" class="nw-group"></div>
+          <input id="nw-weight-slider" class="nw-slider" type="range" min="${WEIGHT_BOUNDS.MIN_SPEED}" max="${WEIGHT_BOUNDS.MAX_SPEED}" step="0.01" value="4.45" />
+          <span id="nw-weight-val" class="nw-speed-readout">—</span>
+          <span id="nw-aim-val" class="nw-aim-readout">—</span>
         </div>
-        <div class="nw-row" id="nw-subopt-challenge" style="display:none;">
-          <button class="nw-btn active" id="nw-var-tied">2–2 TIED</button>
-          <button class="nw-btn" id="nw-var-down1">2–3 DOWN 1</button>
+        <div class="nw-group" id="nw-turn-controls">
+          <span class="nw-label">CURL</span>
+          <button class="nw-btn active" id="nw-turn-in">IN ↻</button>
+          <button class="nw-btn" id="nw-turn-out">OUT ↺</button>
         </div>
-        <div class="nw-row" id="nw-subopt-match" style="display:none;">
-          <button class="nw-btn active" id="nw-ends-4">4 ENDS</button>
-          <button class="nw-btn" id="nw-ends-6">6 ENDS</button>
+        <div class="nw-drill-pill" id="nw-drill-info" style="display:none;"></div>
+        <div class="nw-group" id="nw-aim-coach" style="display:none;">
+          <span class="nw-coach-pill loss" id="nw-aim-no" title="No sweeping during delivery">NO SWEEP —</span>
+          <span class="nw-coach-pill win" id="nw-aim-sw" title="Sweep window from Hog Line to Gold Guard (2.30–3.50 s)">SWEEP (HOG→GD) —</span>
         </div>
-        <p style="font-size:11px;color:#b8ccc0;margin-bottom:12px;">Mouse / A-D Aim · Scroll / 1–5 Weight · Q/E Curl · Enter/Click Throw · Hold Space Sweep · C Camera · R Retry</p>
-        <button class="nw-cta" id="nw-start-btn">STEP ONTO THE ICE</button>
+        <div class="nw-group">
+          <span class="nw-label">SWEEP</span>
+          <div class="nw-sweep-bar compact"><div class="nw-sweep-fill" id="nw-aim-sweep-fill"></div></div>
+        </div>
+        <div class="nw-group">
+          <button class="nw-btn throw" id="nw-throw-btn">THROW [ENTER]</button>
+          <button class="nw-btn" id="nw-coach-btn" title="Outcome Preview [H]">COACH</button>
+          <button class="nw-btn" id="nw-perf-btn" title="Performance Mode [P]">PERF</button>
+          <button class="nw-btn" id="nw-retry-btn" title="Retry / Reset [R]">RETRY</button>
+          <button class="nw-btn" id="nw-cam-btn" title="Cycle Camera [C]">CAM</button>
+          <button class="nw-btn" id="nw-mute-btn" title="Mute [N]">AUDIO</button>
+          <button class="nw-btn" id="nw-menu-btn" title="Main Menu">MENU</button>
+        </div>
+      </div>
+      <div class="nw-dock telemetry" id="nw-dock-delivery" style="display:none;">
+        <div class="nw-tel-cell">
+          <div class="nw-tel-kicker" id="nw-tel-team">DELIVERY</div>
+          <div class="nw-tel-val big" id="nw-tel-launch">—</div>
+        </div>
+        <div class="nw-tel-cell">
+          <div class="nw-tel-kicker" id="nw-tel-sweep-kicker">SWEEP · 100%</div>
+          <div class="nw-sweep-bar" style="margin-top:3px;"><div class="nw-sweep-fill" id="nw-del-sweep-fill"></div></div>
+        </div>
+        <div class="nw-tel-cell" id="nw-tel-c3">
+          <div class="nw-tel-kicker" id="nw-tel-k3">NO SWEEP</div>
+          <div class="nw-tel-val big gold" id="nw-tel-v3">—</div>
+        </div>
+        <div class="nw-tel-cell" id="nw-tel-c4">
+          <div class="nw-tel-kicker" id="nw-tel-k4">PROJECTED FINISH</div>
+          <div class="nw-tel-val big cyan" id="nw-tel-v4">—</div>
+        </div>
+      </div>
+      <div class="nw-dock telemetry" id="nw-dock-summary" style="display:none;">
+        <div class="nw-tel-cell">
+          <div class="nw-tel-kicker">FINAL SHOT</div>
+          <div class="nw-tel-val" id="nw-sum-shot">—</div>
+        </div>
+        <div class="nw-tel-cell">
+          <div class="nw-tel-kicker">AIM LINE</div>
+          <div class="nw-tel-val cyan" id="nw-sum-aim">—</div>
+        </div>
+        <div class="nw-tel-cell">
+          <div class="nw-tel-kicker">CALIPER RESULT</div>
+          <div class="nw-tel-val gold" id="nw-sum-result">—</div>
+        </div>
+        <div class="nw-sum-actions">
+          <button class="nw-btn active" id="nw-sum-retry-btn">RETRY [R]</button>
+          <button class="nw-btn" id="nw-sum-cam-btn">CAM</button>
+          <button class="nw-btn" id="nw-sum-menu-btn">MENU</button>
+        </div>
       </div>
     </div>
-  `;
+  </div>
+  <div class="nw-overlay" id="nw-title-overlay">
+    <div class="nw-card">
+      <div class="sub">EST. 1924 · NORDIC TIMBER RINK · SHEET B</div>
+      <h1>NORTHWOOD ICE CLUB</h1>
+      <p><strong>Granite &amp; Broom</strong> — Calibrated curling physics, real sweep timing, and tactical Hammer endings on pebbled frost ice.</p>
+      <div class="nw-mode-grid">
+        <button class="nw-mode-tile active" data-mode="challenge_free" id="nw-tile-free">
+          <div class="nw-mode-title">LAST-ROCK FREE CHALLENGE</div>
+          <div class="nw-mode-desc">End 4/4, Hammer. Prefilled 2–3 comeback (+1.17 m, 4.44 m/s, OUT) — editable.</div>
+        </button>
+        <button class="nw-mode-tile" data-mode="challenge_drill" id="nw-tile-drill">
+          <div class="nw-mode-title">LAST-ROCK SWEEP DRILL</div>
+          <div class="nw-mode-desc">End 4/4, tied 2–2. Locked short draw — time SPACE to curl into the button.</div>
+        </button>
+        <button class="nw-mode-tile" data-mode="ai" id="nw-tile-ai">
+          <div class="nw-mode-title">MATCH VS AI SKIP</div>
+          <div class="nw-mode-desc">4 or 6 ends with FGZ protection, Hammer transfer, and planned-sweep AI.</div>
+        </button>
+        <button class="nw-mode-tile" data-mode="local2p" id="nw-tile-2p">
+          <div class="nw-mode-title">2P LOCAL HOT-SEAT</div>
+          <div class="nw-mode-desc">Play both Red &amp; Gold on one keyboard with full rules and end measurement.</div>
+        </button>
+      </div>
+      <div class="nw-row" id="nw-subopt-challenge">
+        <button class="nw-btn active" id="nw-var-down1">2–3 DOWN 1 (+1.17)</button>
+        <button class="nw-btn" id="nw-var-tied">2–2 TIED</button>
+      </div>
+      <div class="nw-row" id="nw-subopt-match" style="display:none;">
+        <button class="nw-btn active" id="nw-ends-4">4 ENDS</button>
+        <button class="nw-btn" id="nw-ends-6">6 ENDS</button>
+      </div>
+      <div class="nw-row">
+        <button class="nw-btn active" id="nw-menu-coach">COACH PREVIEW: ON [H]</button>
+        <button class="nw-btn" id="nw-menu-perf">PERF: HIGH [P]</button>
+      </div>
+      <p style="font-size:11px;color:#b8ccc0;margin-bottom:11px;">Move Aim · Click/Enter Throw · A-D/W-S Fine Tune · Q/E Curl · Hold Space Sweep · C Cam · R Retry</p>
+      <button class="nw-cta" id="nw-start-btn">STEP ONTO THE ICE</button>
+    </div>
+  </div>`;
 
-  const endTextEl = container.querySelector('#nw-end-text');
-  const hammerPillEl = container.querySelector('#nw-hammer-pill');
-  const scoreTableEl = container.querySelector('#nw-score-table');
-  const shotKickerEl = container.querySelector('#nw-shot-kicker');
-  const shotMainEl = container.querySelector('#nw-shot-main');
-  const toastEl = container.querySelector('#nw-toast');
+  const hudMainEl = container.querySelector('.nw-hud');
+  hudMainEl.inert = true;
 
-  const dockAim = container.querySelector('#nw-dock-aim');
-  const dockDelivery = container.querySelector('#nw-dock-delivery');
-  const aimControls = container.querySelector('#nw-aim-controls');
-  const turnControls = container.querySelector('#nw-turn-controls');
-  const drillInfo = container.querySelector('#nw-drill-info');
-  const presetWrap = container.querySelector('#nw-preset-btns');
-  const weightSlider = container.querySelector('#nw-weight-slider');
-  const weightVal = container.querySelector('#nw-weight-val');
-  const aimVal = container.querySelector('#nw-aim-val');
-  const turnInBtn = container.querySelector('#nw-turn-in');
-  const turnOutBtn = container.querySelector('#nw-turn-out');
-  const aimSweepFill = container.querySelector('#nw-aim-sweep-fill');
-  const throwBtn = container.querySelector('#nw-throw-btn');
-  const retryBtn = container.querySelector('#nw-retry-btn');
-  const camBtn = container.querySelector('#nw-cam-btn');
-  const muteBtn = container.querySelector('#nw-mute-btn');
-  const menuBtn = container.querySelector('#nw-menu-btn');
+  const el = {};
+  const ids = [
+    'end-text', 'hammer-pill', 'score-table', 'shot-kicker', 'shot-main', 'shot-sub', 'toast',
+    'dock-aim', 'dock-delivery', 'dock-summary', 'aim-controls', 'turn-controls', 'drill-info',
+    'aim-coach', 'aim-no', 'aim-sw', 'preset-btns', 'weight-slider', 'weight-val', 'aim-val',
+    'turn-in', 'turn-out', 'aim-sweep-fill', 'throw-btn', 'coach-btn', 'perf-btn', 'retry-btn',
+    'cam-btn', 'mute-btn', 'menu-btn', 'tel-team', 'tel-launch', 'tel-sweep-kicker',
+    'del-sweep-fill', 'tel-c3', 'tel-k3', 'tel-v3', 'tel-c4', 'tel-k4', 'tel-v4', 'sum-shot',
+    'sum-aim', 'sum-result', 'sum-retry-btn', 'sum-cam-btn', 'sum-menu-btn', 'title-overlay',
+    'caliper', 'caliper-tier', 'caliper-bigscore', 'caliper-title', 'caliper-score',
+    'caliper-margin', 'caliper-detail', 'primary-end-btn', 'secondary-end-btn', 'menu-end-btn',
+    'subopt-challenge', 'subopt-match', 'var-tied', 'var-down1', 'ends-4', 'ends-6',
+    'menu-coach', 'menu-perf', 'start-btn',
+  ];
+  for (const k of ids) el[k] = container.querySelector('#nw-' + k);
 
-  const telTeam = container.querySelector('#nw-tel-team');
-  const telLaunch = container.querySelector('#nw-tel-launch');
-  const telSweepKicker = container.querySelector('#nw-tel-sweep-kicker');
-  const delSweepFill = container.querySelector('#nw-del-sweep-fill');
-  const telNoSweep = container.querySelector('#nw-tel-nosweep');
-  const telProjKicker = container.querySelector('#nw-tel-proj-kicker');
-  const telProj = container.querySelector('#nw-tel-proj');
-  const telCue = container.querySelector('#nw-tel-cue');
-
-  const titleOverlay = container.querySelector('#nw-title-overlay');
-  const caliperEl = container.querySelector('#nw-caliper');
-  const caliperTier = container.querySelector('#nw-caliper-tier');
-  const caliperTitle = container.querySelector('#nw-caliper-title');
-  const caliperScore = container.querySelector('#nw-caliper-score');
-  const caliperMargin = container.querySelector('#nw-caliper-margin');
-  const caliperDetail = container.querySelector('#nw-caliper-detail');
-  const primaryEndBtn = container.querySelector('#nw-primary-end-btn');
-  const secondaryEndBtn = container.querySelector('#nw-secondary-end-btn');
-  const menuEndBtn = container.querySelector('#nw-menu-end-btn');
-
-  const presetButtons = new Map();
-  for (const preset of WEIGHT_PRESETS) {
-    const btn = document.createElement('button');
-    btn.className = 'nw-btn';
-    btn.textContent = preset.label;
-    btn.title = `${preset.hint} (${preset.speed.toFixed(2)} m/s)`;
-    btn.addEventListener('click', () => callbacks.onSetSpeed(preset.speed));
-    presetWrap.appendChild(btn);
-    presetButtons.set(preset.id, { btn, preset });
+  const presetBtns = new Map();
+  for (const p of WEIGHT_PRESETS) {
+    const b = document.createElement('button');
+    b.className = 'nw-btn';
+    b.textContent = p.label === 'TAKE-OUT' ? 'HIT' : p.label;
+    b.title = `${p.hint} (${p.speed.toFixed(2)} m/s)`;
+    b.addEventListener('click', () => cb.onSetSpeed(p.speed));
+    el['preset-btns'].appendChild(b);
+    presetBtns.set(p.id, { btn: b, preset: p });
   }
 
-  weightSlider.addEventListener('input', () => {
-    callbacks.onSetSpeed(parseFloat(weightSlider.value));
-  });
-  turnInBtn.addEventListener('click', () => callbacks.onSetTurn(1));
-  turnOutBtn.addEventListener('click', () => callbacks.onSetTurn(-1));
-  throwBtn.addEventListener('click', () => callbacks.onThrow());
-  retryBtn.addEventListener('click', () => callbacks.onRetry());
-  camBtn.addEventListener('click', () => callbacks.onCycleCamera());
-  muteBtn.addEventListener('click', () => callbacks.onToggleMute());
-  menuBtn.addEventListener('click', () => callbacks.onOpenMenu());
+  const on = (k, fn) => el[k].addEventListener('click', fn);
+  el['weight-slider'].addEventListener('input', () => cb.onSetSpeed(parseFloat(el['weight-slider'].value)));
+  on('turn-in', () => cb.onSetTurn(1));
+  on('turn-out', () => cb.onSetTurn(-1));
+  on('throw-btn', () => cb.onThrow());
+  on('coach-btn', () => cb.onToggleCoach());
+  on('perf-btn', () => cb.onTogglePerf());
+  on('retry-btn', () => cb.onRetry());
+  on('cam-btn', () => cb.onCycleCamera());
+  on('mute-btn', () => cb.onToggleMute());
+  on('menu-btn', () => cb.onOpenMenu());
+  on('sum-retry-btn', () => cb.onPrimaryEndAction());
+  on('sum-cam-btn', () => cb.onCycleCamera());
+  on('sum-menu-btn', () => cb.onOpenMenu());
+  on('primary-end-btn', () => cb.onPrimaryEndAction());
+  on('secondary-end-btn', () => cb.onSecondaryEndAction());
+  on('menu-end-btn', () => cb.onOpenMenu());
 
-  primaryEndBtn.addEventListener('click', () => callbacks.onPrimaryEndAction());
-  secondaryEndBtn.addEventListener('click', () => callbacks.onSecondaryEndAction());
-  menuEndBtn.addEventListener('click', () => callbacks.onOpenMenu());
-
-  // Menu state
-  let selectedMode = 'challenge_drill';
-  let selectedEnds = 4;
-  let selectedVariant = 'tied';
-  const modeTiles = Array.from(container.querySelectorAll('.nw-mode-tile'));
-  const suboptChallenge = container.querySelector('#nw-subopt-challenge');
-  const suboptMatch = container.querySelector('#nw-subopt-match');
-  const varTiedBtn = container.querySelector('#nw-var-tied');
-  const varDown1Btn = container.querySelector('#nw-var-down1');
-  const ends4Btn = container.querySelector('#nw-ends-4');
-  const ends6Btn = container.querySelector('#nw-ends-6');
-  const startBtn = container.querySelector('#nw-start-btn');
-
-  function syncMenuSelection() {
-    for (const tile of modeTiles) {
-      tile.classList.toggle('active', tile.dataset.mode === selectedMode);
-    }
-    suboptChallenge.style.display = selectedMode === 'challenge_free' ? 'flex' : 'none';
-    suboptMatch.style.display = selectedMode === 'ai' || selectedMode === 'local2p' ? 'flex' : 'none';
-  }
-  for (const tile of modeTiles) {
-    tile.addEventListener('click', () => {
-      selectedMode = tile.dataset.mode;
-      syncMenuSelection();
-    });
-  }
-  varTiedBtn.addEventListener('click', () => {
-    selectedVariant = 'tied';
-    varTiedBtn.classList.add('active');
-    varDown1Btn.classList.remove('active');
-  });
-  varDown1Btn.addEventListener('click', () => {
-    selectedVariant = 'down1';
-    varDown1Btn.classList.add('active');
-    varTiedBtn.classList.remove('active');
-  });
-  ends4Btn.addEventListener('click', () => {
-    selectedEnds = 4;
-    ends4Btn.classList.add('active');
-    ends6Btn.classList.remove('active');
-  });
-  ends6Btn.addEventListener('click', () => {
-    selectedEnds = 6;
-    ends6Btn.classList.add('active');
-    ends4Btn.classList.remove('active');
-  });
-  startBtn.addEventListener('click', () => {
-    callbacks.onStartMode({
-      mode: selectedMode,
-      totalEnds: selectedEnds,
-      scoreVariant: selectedVariant,
-    });
-  });
-
-  // Render caches to eliminate per-frame DOM thrashing
-  let cache = {
-    scoreKey: '',
-    statusKey: '',
-    toastKey: '',
-    dockMode: '',
-    aimKey: '',
-    delKey: '',
-    titleOpen: null,
+  let selMode = 'challenge_free';
+  let selEnds = 4;
+  let selVar = 'down1';
+  const tiles = Array.from(container.querySelectorAll('.nw-mode-tile'));
+  const notifyMenu = () => cb.onMenuSelectionChange?.({ mode: selMode, totalEnds: selEnds, scoreVariant: selVar });
+  const syncMenu = () => {
+    for (const t of tiles) t.classList.toggle('active', t.dataset.mode === selMode);
+    el['subopt-challenge'].style.display = selMode === 'challenge_free' ? 'flex' : 'none';
+    el['subopt-match'].style.display = selMode === 'ai' || selMode === 'local2p' ? 'flex' : 'none';
+    notifyMenu();
   };
+  for (const t of tiles) {
+    t.addEventListener('click', () => {
+      selMode = t.dataset.mode;
+      syncMenu();
+    });
+  }
+  on('var-down1', () => {
+    selVar = 'down1';
+    el['var-down1'].classList.add('active');
+    el['var-tied'].classList.remove('active');
+    notifyMenu();
+  });
+  on('var-tied', () => {
+    selVar = 'tied';
+    el['var-tied'].classList.add('active');
+    el['var-down1'].classList.remove('active');
+    notifyMenu();
+  });
+  on('ends-4', () => {
+    selEnds = 4;
+    el['ends-4'].classList.add('active');
+    el['ends-6'].classList.remove('active');
+    notifyMenu();
+  });
+  on('ends-6', () => {
+    selEnds = 6;
+    el['ends-6'].classList.add('active');
+    el['ends-4'].classList.remove('active');
+    notifyMenu();
+  });
+  on('menu-coach', () => cb.onToggleCoach());
+  on('menu-perf', () => cb.onTogglePerf());
+  on('start-btn', () => cb.onStartMode({ mode: selMode, totalEnds: selEnds, scoreVariant: selVar }));
 
-  function renderPips(remaining, colorHex) {
-    let html = '<div class="nw-pips">';
-    for (let i = 0; i < 6; i++) {
-      const filled = i < remaining;
-      html += `<span class="nw-pip${filled ? '' : ' empty'}" style="background:${colorHex};"></span>`;
+  let cache = {};
+  const resetCaches = () => { cache = {}; };
+  const pips = (rem, hex) => `<div class="nw-pips">${Array.from({ length: 6 }, (_, i) => `<span class="nw-pip${i < rem ? '' : ' empty'}" style="background:${hex};"></span>`).join('')}</div>`;
+
+  function applyAimFields(aim, mode) {
+    el['weight-slider'].value = String(aim.speed);
+    el['weight-val'].textContent = `${aim.speed.toFixed(2)} m/s · ${nearestPresetInfo(aim.speed, mode)}`;
+    el['aim-val'].textContent = fmtAim(aim.aimX);
+    let bid = null;
+    let bd = Infinity;
+    for (const { preset } of presetBtns.values()) {
+      const d = Math.abs(preset.speed - aim.speed);
+      if (d < bd) {
+        bd = d;
+        bid = preset.id;
+      }
     }
-    html += '</div>';
-    return html;
+    for (const [id, { btn }] of presetBtns.entries()) btn.classList.toggle('active', id === bid && bd <= 0.05);
+    el['turn-in'].classList.toggle('active', aim.turn === 1);
+    el['turn-out'].classList.toggle('active', aim.turn === -1);
   }
 
-  function renderScoreboardIfNeeded(match) {
-    const showHammer = match.phase !== 'match_over';
-    const scoreKey = [
+  function syncAimDisplay(aim, mode = '') {
+    applyAimFields(aim, mode);
+    cache.ak = '';
+  }
+
+  function renderScoreboard(match) {
+    const showH = match.phase !== 'match_over';
+    const key = [
       match.end,
       match.totalEnds,
       match.hammer,
-      showHammer ? 1 : 0,
+      +showH,
       match.stonesThrownInEnd,
       match.totals.red,
       match.totals.gold,
       match.scores.red.join(','),
       match.scores.gold.join(','),
     ].join('|');
-
-    if (cache.scoreKey === scoreKey) return;
-    cache.scoreKey = scoreKey;
-
-    endTextEl.textContent = `END ${match.end} / ${match.totalEnds}`;
-    const hammerTeam = TEAMS[match.hammer];
-    if (showHammer) {
-      hammerPillEl.innerHTML = `${HAMMER_SVG}<span>HAMMER: ${hammerTeam.short}</span>`;
-      hammerPillEl.style.border = `1px solid ${hammerTeam.primary}`;
-      hammerPillEl.style.color = hammerTeam.accent;
-    } else {
-      hammerPillEl.innerHTML = `<span>FINAL SCORE</span>`;
-      hammerPillEl.style.border = `1px solid #c9a452`;
-      hammerPillEl.style.color = `#ffe399`;
-    }
-
-    let headCells = '<th>TEAM</th>';
-    for (let e = 1; e <= match.totalEnds; e++) headCells += `<th>${e}</th>`;
-    headCells += '<th>TOT</th><th>STONES</th>';
-
-    const rows = ['red', 'gold']
-      .map((tid) => {
-        const team = TEAMS[tid];
-        const rem = stonesRemainingForTeam(match, tid);
-        const hBadge =
-          showHammer && match.hammer === tid
-            ? ` <span title="Hammer" style="color:${team.accent};">${HAMMER_SVG}</span>`
-            : '';
-        const endCells = match.scores[tid]
-          .map((val, idx) => {
-            const isCurr = idx + 1 === match.end && val === null;
-            return `<td style="color:${isCurr ? '#ffe399' : '#f2ede0'};">${val === null ? (isCurr ? '·' : '–') : val}</td>`;
-          })
-          .join('');
-        return `<tr>
-          <td><div class="nw-team-cell"><span class="nw-dot" style="background:${team.primary};"></span><span>${team.short}${hBadge}</span></div></td>
-          ${endCells}
-          <td class="nw-tot">${match.totals[tid]}</td>
-          <td>${renderPips(rem, team.primary)}</td>
-        </tr>`;
-      })
-      .join('');
-
-    scoreTableEl.innerHTML = `<thead><tr>${headCells}</tr></thead><tbody>${rows}</tbody>`;
+    if (cache.sc === key) return;
+    cache.sc = key;
+    el['end-text'].textContent = `END ${match.end} / ${match.totalEnds}`;
+    const ht = TEAMS[match.hammer];
+    el['hammer-pill'].innerHTML = showH ? `${HAMMER_SVG}<span>HAMMER: ${ht.short}</span>` : '<span>FINAL SCORE</span>';
+    el['hammer-pill'].style.border = `1px solid ${showH ? ht.primary : '#d7b25f'}`;
+    el['hammer-pill'].style.color = showH ? ht.accent : '#ffe6a1';
+    const head = `<th>TEAM</th>${Array.from({ length: match.totalEnds }, (_, i) => `<th>${i + 1}</th>`).join('')}<th>TOT</th>${match.phase === 'delivery' ? '' : '<th>STONES</th>'}`;
+    const rows = ['red', 'gold'].map((tid) => {
+      const t = TEAMS[tid];
+      const chip = showH && match.hammer === tid ? `<span class="nw-hchip${tid === 'gold' ? ' gold' : ''}">HAMMER</span>` : '';
+      const cells = match.scores[tid]
+        .map((v, i) => `<td style="color:${i + 1 === match.end && v === null ? '#ffe399' : '#f2ede0'};">${v === null ? (i + 1 === match.end ? '·' : '–') : v}</td>`)
+        .join('');
+      return `<tr><td><div class="nw-team-cell"><span class="nw-dot" style="background:${t.primary};"></span><span style="color:${tid === match.hammer && showH ? '#fff' : '#e5e0d4'};">${t.short}</span>${chip}</div></td>${cells}<td class="nw-tot">${match.totals[tid]}</td>${match.phase === 'delivery' ? '' : `<td>${pips(stonesRemainingForTeam(match, tid), t.primary)}</td>`}</tr>`;
+    }).join('');
+    el['score-table'].innerHTML = `<thead><tr>${head}</tr></thead><tbody>${rows}</tbody>`;
   }
 
-  function update(match, aimState, activeDelivery, sweepHeat, sweepingNow, cameraLabel, muted, previewWarning = '') {
-    renderScoreboardIfNeeded(match);
+  function update(match, aim, del, heat, sweeping, camLabel, muted, warn = '', lastShot = null, endSum = null, ui = {}) {
+    renderScoreboard(match);
+    const coachOn = Boolean(ui.coachPreview);
+    const perfLite = ui.perfMode === 'lite';
+    if (cache.mp !== `${+coachOn}|${+perfLite}`) {
+      cache.mp = `${+coachOn}|${+perfLite}`;
+      el['menu-coach'].textContent = `COACH PREVIEW: ${coachOn ? 'ON' : 'OFF'} [H]`;
+      el['menu-coach'].classList.toggle('active', coachOn);
+      el['menu-perf'].textContent = `PERF: ${perfLite ? 'LITE' : 'HIGH'} [P]`;
+      el['menu-perf'].classList.toggle('active', perfLite);
+    }
 
     const house = evaluateHouseScore(match.stones);
-    const turnTeam = currentThrowTeam(match);
-    const teamObj = TEAMS[turnTeam];
-    const isLastRock = match.stonesThrownInEnd >= match.stonesPerTeam * 2 - 1;
-    const stoneNum = Math.min(match.stonesPerTeam * 2, match.stonesThrownInEnd + 1);
-
-    let kicker = '';
-    let mainLine = '';
+    const tt = currentThrowTeam(match);
+    const to = TEAMS[tt];
+    const maxS = match.stonesPerTeam * 2;
+    const num = Math.min(maxS, match.stonesThrownInEnd + 1);
+    const isLast = match.stonesThrownInEnd >= maxS - 1;
+    let k = '';
+    let m = '';
+    let sub = '';
     if (match.phase === 'match_over') {
-      kicker = `FINAL · END ${match.end}/${match.totalEnds}`;
-      mainLine =
-        match.totals.red > match.totals.gold
-          ? `RED WINS ${match.totals.red}–${match.totals.gold}`
-          : match.totals.gold > match.totals.red
+      k = `FINAL · END ${match.end}/${match.totalEnds}`;
+      m = match.totals.red > match.totals.gold
+        ? `RED WINS ${match.totals.red}–${match.totals.gold}`
+        : match.totals.gold > match.totals.red
           ? `GOLD WINS ${match.totals.gold}–${match.totals.red}`
-          : `TIED ${match.totals.red}–${match.totals.gold}`;
+          : `MATCH TIED ${match.totals.red}–${match.totals.gold}`;
     } else if (match.phase === 'end_summary') {
-      kicker = `END ${match.end} COMPLETE`;
-      mainLine = house.leader ? `${TEAMS[house.leader].short} SCORES +${house.points}` : 'BLANK END';
+      k = `END ${match.end} COMPLETE`;
+      m = house.leader ? `${TEAMS[house.leader].short} SCORES +${house.points}` : 'BLANK END';
     } else {
-      kicker = isLastRock
-        ? `LAST ROCK · ${stoneNum}/${match.stonesPerTeam * 2}`
-        : `STONE ${stoneNum}/${match.stonesPerTeam * 2} · ${teamObj.short}`;
-      mainLine = house.leader
+      const lieStr = house.leader
         ? `${TEAMS[house.leader].short} LIES ${house.points}`
         : house.tieClosest
-        ? 'EXACT TIE ON BUTTON'
-        : 'HOUSE OPEN';
-    }
-
-    const statusKey = `${kicker}|${mainLine}`;
-    if (cache.statusKey !== statusKey) {
-      cache.statusKey = statusKey;
-      shotKickerEl.textContent = kicker;
-      shotMainEl.textContent = mainLine;
-    }
-
-    const toastText = match.phase === 'aim' && previewWarning ? previewWarning : match.lastNotice;
-    if (cache.toastKey !== toastText) {
-      cache.toastKey = toastText;
-      if (toastText) {
-        toastEl.textContent = toastText;
-        toastEl.style.display = 'block';
+          ? 'EXACT TIE ON BUTTON'
+          : 'HOUSE OPEN';
+      if (isLast && match.end === match.totalEnds) {
+        const opp = tt === 'red' ? 'gold' : 'red';
+        const diff = match.totals[opp] - match.totals[tt];
+        k = `LAST ROCK · ${num} OF ${maxS}`;
+        m = diff === 1
+          ? `${to.short} NEEDS TWO`
+          : diff === 0
+            ? `${to.short} FOR WIN`
+            : diff > 1
+              ? `${to.short} NEEDS ${diff + 1}`
+              : `${to.short} TO SEAL`;
+        sub = lieStr;
       } else {
-        toastEl.style.display = 'none';
+        k = isLast ? `LAST ROCK · ${num}/${maxS}` : `STONE ${num}/${maxS} · ${to.short}`;
+        m = lieStr;
       }
     }
-
-    const isDeliveryBar = match.phase === 'delivery' && Boolean(activeDelivery);
-    const modeTag = isDeliveryBar ? 'delivery' : 'aim';
-    if (cache.dockMode !== modeTag) {
-      cache.dockMode = modeTag;
-      dockAim.style.display = isDeliveryBar ? 'none' : 'flex';
-      dockDelivery.style.display = isDeliveryBar ? 'flex' : 'none';
+    if (cache.st !== `${k}|${m}|${sub}`) {
+      cache.st = `${k}|${m}|${sub}`;
+      el['shot-kicker'].textContent = k;
+      el['shot-main'].textContent = m;
+      el['shot-sub'].textContent = sub;
+      el['shot-sub'].style.display = sub ? 'block' : 'none';
     }
 
-    if (isDeliveryBar) {
-      const pct = Math.round(sweepHeat * 100);
-      const delKey = [
-        activeDelivery.team,
-        activeDelivery.speed.toFixed(2),
-        activeDelivery.turn,
-        pct,
-        sweepingNow ? 1 : 0,
-        activeDelivery.noSweepLabel,
-        activeDelivery.projKicker,
-        activeDelivery.projectedLabel,
-        activeDelivery.cueText,
-      ].join('|');
+    const toast = match.phase === 'aim' && warn ? warn : match.lastNotice;
+    if (cache.to !== toast) {
+      cache.to = toast;
+      el.toast.textContent = toast || '';
+      el.toast.style.display = toast ? 'block' : 'none';
+    }
 
-      if (cache.delKey !== delKey) {
-        cache.delKey = delKey;
-        telTeam.textContent = `${TEAMS[activeDelivery.team].short} DELIVERY`;
-        telLaunch.textContent = `${activeDelivery.speed.toFixed(2)} m/s · ${activeDelivery.turn > 0 ? 'IN-TURN ↻' : 'OUT-TURN ↺'}`;
-        telSweepKicker.textContent = `${sweepingNow ? 'SWEEPING' : 'SWEEP READY'} · ${pct}%`;
-        delSweepFill.style.width = `${pct}%`;
-        delSweepFill.classList.toggle('active', sweepingNow);
-        telNoSweep.textContent = activeDelivery.noSweepLabel;
-        telProjKicker.textContent = activeDelivery.projKicker || 'PROJECTED FINISH';
-        telProj.textContent = activeDelivery.projectedLabel;
-        telCue.textContent = activeDelivery.cueText;
+    const tag = match.phase === 'delivery' && del
+      ? 'delivery'
+      : (match.phase === 'end_summary' || match.phase === 'match_over')
+        ? 'summary'
+        : 'aim';
+    if (cache.dm !== tag) {
+      cache.dm = tag;
+      el['dock-aim'].style.display = tag === 'aim' ? 'flex' : 'none';
+      el['dock-delivery'].style.display = tag === 'delivery' ? 'flex' : 'none';
+      el['dock-summary'].style.display = tag === 'summary' ? 'flex' : 'none';
+    }
+
+    const pct = Math.round(heat * 100);
+    if (tag === 'delivery') {
+      const k1 = `${del.turn > 0 ? 'IN-TURN ↻' : 'OUT-TURN ↺'} · ${fmtSigned(del.aimX)}`;
+      const v1 = `${del.speed.toFixed(2)} m/s`;
+      let k3 = 'NO SWEEP';
+      let v3 = del.noSweepLabel;
+      let c3 = 'nw-tel-cell';
+      let k4 = del.projKicker || 'PROJECTED FINISH';
+      let v4 = del.projectedLabel;
+      let c4 = 'nw-tel-cell';
+      let v3cls = 'nw-tel-val big gold';
+      let v4cls = 'nw-tel-val big cyan';
+      if (del.collided && del.firstHitSpeed != null) {
+        k3 = 'CONTACT';
+        v3 = `${del.firstHitSpeed.toFixed(2)} m/s`;
+        c3 = 'nw-tel-cell box';
+        k4 = del.shooterInactive ? 'SETTLING (EST.)' : 'AFTER HIT (EST.)';
+        v4 = coachOn && del.settledOutcome ? del.settledOutcome.label : del.projectedLabel;
+        c4 = coachOn && del.settledOutcome ? `nw-tel-cell box ${del.settledOutcome.kind}` : 'nw-tel-cell';
+        v4cls = 'nw-tel-val big';
+      } else if (coachOn && del.coachRelease && del.coachHold) {
+        k3 = 'RELEASE SPACE (EST.)';
+        v3 = del.coachRelease.label;
+        c3 = `nw-tel-cell box ${del.coachRelease.kind}`;
+        v3cls = 'nw-tel-val big';
+        k4 = 'KEEP SWEEPING (EST.)';
+        v4 = del.coachHold.label;
+        c4 = `nw-tel-cell box ${del.coachHold.kind}`;
+        v4cls = 'nw-tel-val big';
+      }
+      const dk = [k1, v1, pct, +sweeping, k3, v3, c3, k4, v4, c4].join('|');
+      if (cache.dk !== dk) {
+        cache.dk = dk;
+        el['tel-team'].textContent = k1;
+        el['tel-launch'].textContent = v1;
+        el['tel-sweep-kicker'].textContent = `${sweeping ? 'SWEEPING' : 'SWEEP READY'} · ${pct}%`;
+        el['del-sweep-fill'].style.width = `${pct}%`;
+        el['del-sweep-fill'].classList.toggle('active', sweeping);
+        el['tel-c3'].className = c3;
+        el['tel-k3'].textContent = k3;
+        el['tel-v3'].className = v3cls;
+        el['tel-v3'].textContent = v3;
+        el['tel-c4'].className = c4;
+        el['tel-k4'].textContent = k4;
+        el['tel-v4'].className = v4cls;
+        el['tel-v4'].textContent = v4;
+      }
+    } else if (tag === 'summary') {
+      const sm = lastShot || aim;
+      const ss = `${sm.speed.toFixed(2)} m/s · ${nearestPresetInfo(sm.speed, match.mode)} · ${sm.turn > 0 ? 'IN ↻' : 'OUT ↺'}`;
+      const sa = fmtAim(sm.aimX);
+      const ms = endSum?.boundaryPair
+        ? `${(endSum.boundaryPair.diffMeters * 100).toFixed(2)} cm`
+        : `${match.totals.red}–${match.totals.gold}`;
+      const rs = endSum?.winner
+        ? `${TEAMS[endSum.winner].short} +${endSum.points} · ${ms}`
+        : `BLANK · ${match.totals.red}–${match.totals.gold}`;
+      const rl = isChallengeMode(match.mode)
+        ? 'RETRY [R]'
+        : match.phase === 'match_over'
+          ? 'PLAY AGAIN'
+          : 'NEXT END';
+      const sk = `${ss}|${sa}|${rs}|${camLabel}|${rl}`;
+      if (cache.sk !== sk) {
+        cache.sk = sk;
+        el['sum-shot'].textContent = ss;
+        el['sum-aim'].textContent = sa;
+        el['sum-result'].textContent = rs;
+        el['sum-cam-btn'].textContent = `CAM: ${camLabel}`;
+        el['sum-retry-btn'].textContent = rl;
       }
     } else {
-      const isDrill = match.mode === 'challenge_drill';
-      const heatPct = Math.round(sweepHeat * 100);
-      const canThrow = match.phase === 'aim' && (match.mode !== 'ai' || turnTeam === match.playerTeam);
-      const aimKey = [
-        isDrill ? 1 : 0,
-        aimState.aimX.toFixed(2),
-        aimState.speed.toFixed(2),
-        aimState.turn,
-        heatPct,
-        canThrow ? 1 : 0,
-        turnTeam,
-        cameraLabel,
-        muted ? 1 : 0,
+      const isD = match.mode === 'challenge_drill';
+      const canT = match.phase === 'aim' && (match.mode !== 'ai' || tt === match.playerTeam);
+      const ac = ui.aimCoach;
+      const ak = [
+        +isD,
+        aim.aimX.toFixed(2),
+        aim.speed.toFixed(2),
+        aim.turn,
+        pct,
+        +canT,
+        tt,
+        camLabel,
+        +muted,
+        +coachOn,
+        +perfLite,
+        ac ? ac.no.label : '',
+        ac ? ac.sw.label : '',
         match.mode,
       ].join('|');
-
-      if (cache.aimKey !== aimKey) {
-        cache.aimKey = aimKey;
-        aimControls.style.display = isDrill ? 'none' : 'flex';
-        turnControls.style.display = isDrill ? 'none' : 'flex';
-        drillInfo.style.display = isDrill ? 'block' : 'none';
-        if (isDrill) {
-          drillInfo.textContent = 'DRILL LOCKED: AIM -0.98 m · 4.29 m/s · IN-TURN ↻ · Hold SPACE from Hog Line → Gold Guard';
+      if (cache.ak !== ak) {
+        cache.ak = ak;
+        el['aim-controls'].style.display = isD ? 'none' : 'flex';
+        el['turn-controls'].style.display = isD ? 'none' : 'flex';
+        el['drill-info'].style.display = isD ? 'block' : 'none';
+        if (isD) el['drill-info'].textContent = 'LOCKED DRILL: -0.98 m · 4.29 m/s · IN ↻ · Hold SPACE Hog → Guard';
+        el['aim-coach'].style.display = coachOn && ac ? 'flex' : 'none';
+        if (coachOn && ac) {
+          el['aim-no'].textContent = `NO SWEEP ${ac.no.short}`;
+          el['aim-no'].className = `nw-coach-pill ${ac.no.kind === 'win' ? 'win' : 'loss'}`;
+          el['aim-sw'].textContent = `SWEEP (HOG→GD) ${ac.sw.short}`;
+          el['aim-sw'].className = `nw-coach-pill ${ac.sw.kind === 'win' ? 'win' : 'loss'}`;
         }
-
-        weightSlider.value = String(aimState.speed);
-        weightVal.textContent = `${aimState.speed.toFixed(2)} m/s · ${nearestPresetInfo(aimState.speed)}`;
-        const cleanedAim = Math.abs(aimState.aimX) < 0.005 ? 0 : aimState.aimX;
-        aimVal.textContent = `AIM ${cleanedAim > 0 ? '+' : ''}${cleanedAim.toFixed(2)} m`;
-
-        let bestPresetId = null;
-        let bestPresetDiff = Infinity;
-        for (const { preset } of presetButtons.values()) {
-          const diff = Math.abs(preset.speed - aimState.speed);
-          if (diff < bestPresetDiff) {
-            bestPresetDiff = diff;
-            bestPresetId = preset.id;
-          }
-        }
-        for (const [id, { btn }] of presetButtons.entries()) {
-          btn.classList.toggle('active', id === bestPresetId && bestPresetDiff <= 0.05);
-        }
-
-        turnInBtn.classList.toggle('active', aimState.turn === 1);
-        turnOutBtn.classList.toggle('active', aimState.turn === -1);
-        aimSweepFill.style.width = `${heatPct}%`;
-        throwBtn.classList.toggle('gold', turnTeam === 'gold');
-        throwBtn.disabled = !canThrow;
-        camBtn.textContent = `CAM: ${cameraLabel}`;
-        muteBtn.textContent = muted ? 'MUTED' : 'AUDIO';
-        retryBtn.textContent = isChallengeMode(match.mode) ? 'RETRY' : 'RESET';
+        applyAimFields(aim, match.mode);
+        el['aim-sweep-fill'].style.width = `${pct}%`;
+        el['throw-btn'].classList.toggle('gold', tt === 'gold');
+        el['throw-btn'].disabled = !canT;
+        el['coach-btn'].textContent = coachOn ? 'COACH: ON' : 'COACH';
+        el['coach-btn'].classList.toggle('active', coachOn);
+        el['perf-btn'].textContent = perfLite ? 'LITE' : 'HIGH';
+        el['perf-btn'].classList.toggle('active', perfLite);
+        el['cam-btn'].textContent = `CAM: ${camLabel}`;
+        el['mute-btn'].textContent = muted ? 'MUTED' : 'AUDIO';
+        el['retry-btn'].textContent = isChallengeMode(match.mode) ? 'RETRY' : 'RESET';
       }
     }
 
-    const titleOpen = match.phase === 'title';
-    if (cache.titleOpen !== titleOpen) {
-      cache.titleOpen = titleOpen;
-      titleOverlay.classList.toggle('open', titleOpen);
+    const open = match.phase === 'title';
+    if (cache.tp !== open) {
+      cache.tp = open;
+      el['title-overlay'].classList.toggle('open', open);
+      hudMainEl.inert = open;
     }
   }
 
-  function showEndCaliper(summary, mode = 'ai') {
-    if (!summary) {
-      caliperEl.classList.remove('open');
+  function showEndCaliper(sum, mode = 'ai') {
+    if (!sum) {
+      el.caliper.classList.remove('open');
       return;
     }
-    caliperEl.classList.add('open');
-
-    if (summary.challengeOutcome) {
-      caliperTier.textContent = summary.challengeOutcome.tier;
-      caliperTitle.textContent = summary.challengeOutcome.headline;
-      caliperTitle.style.color = summary.winner ? TEAMS[summary.winner].accent : '#f4efe2';
-      caliperScore.textContent = `FINAL: RED ${summary.totals.red} – ${summary.totals.gold} GOLD`;
-      caliperDetail.textContent = summary.challengeOutcome.feedback;
-
-      if (mode === 'challenge_drill') {
-        primaryEndBtn.textContent = 'RETRY DRILL [R]';
-        secondaryEndBtn.textContent = 'FREE CHALLENGE';
-        secondaryEndBtn.style.display = 'inline-block';
-      } else {
-        primaryEndBtn.textContent = 'RETRY LAST ROCK [R]';
-        secondaryEndBtn.textContent = 'SWEEP DRILL';
-        secondaryEndBtn.style.display = 'inline-block';
-      }
+    el.caliper.classList.add('open');
+    el['caliper-bigscore'].textContent = `${sum.totals.red}–${sum.totals.gold}`;
+    if (sum.challengeOutcome) {
+      el['caliper-tier'].textContent = sum.winner ? `FINAL / ${TEAMS[sum.winner].short} +${sum.points}` : sum.challengeOutcome.tier;
+      el['caliper-title'].textContent = sum.challengeOutcome.headline;
+      el['caliper-title'].style.color = sum.winner ? TEAMS[sum.winner].accent : '#f4efe2';
+      el['caliper-score'].textContent = sum.challengeOutcome.tier;
+      el['caliper-detail'].textContent = sum.challengeOutcome.feedback;
+      el['primary-end-btn'].textContent = mode === 'challenge_drill' ? 'RETRY DRILL [R]' : 'RETRY LAST ROCK [R]';
+      el['secondary-end-btn'].textContent = mode === 'challenge_drill' ? 'FREE CHALLENGE' : 'SWEEP DRILL';
+      el['secondary-end-btn'].style.display = 'inline-block';
     } else {
-      caliperTier.textContent = summary.isFinalEnd ? 'MATCH FINAL' : 'END MEASUREMENT';
-      if (summary.winner) {
-        caliperTitle.textContent = `${TEAMS[summary.winner].short} SCORES +${summary.points}`;
-        caliperTitle.style.color = TEAMS[summary.winner].accent;
-        caliperDetail.textContent = summary.isFinalEnd
-          ? 'Final end settled — no further hammer transfer.'
-          : `Hammer passes to ${TEAMS[summary.nextHammer].name}.`;
-      } else {
-        caliperTitle.textContent = summary.tieClosest ? 'EXACT TIE (0 – 0)' : 'BLANK END (0 – 0)';
-        caliperTitle.style.color = '#f4efe2';
-        caliperDetail.textContent = summary.isFinalEnd
-          ? 'Final end settled.'
-          : `${TEAMS[summary.nextHammer].name} retains Hammer.`;
-      }
-      caliperScore.textContent = `TOTAL: RED ${summary.totals.red} – ${summary.totals.gold} GOLD`;
-      primaryEndBtn.textContent = summary.isFinalEnd ? 'PLAY AGAIN' : `START END ${summary.endNumber + 1} →`;
-      secondaryEndBtn.style.display = 'none';
+      el['caliper-tier'].textContent = sum.isFinalEnd ? 'MATCH FINAL' : 'END MEASUREMENT';
+      el['caliper-title'].textContent = sum.winner
+        ? `${TEAMS[sum.winner].short} SCORES +${sum.points}`
+        : (sum.tieClosest ? 'EXACT TIE (0–0)' : 'BLANK END (0–0)');
+      el['caliper-title'].style.color = sum.winner ? TEAMS[sum.winner].accent : '#f4efe2';
+      el['caliper-detail'].textContent = sum.isFinalEnd
+        ? 'Match complete.'
+        : sum.winner
+          ? `Hammer passes to ${TEAMS[sum.nextHammer].name}.`
+          : `${TEAMS[sum.nextHammer].name} retains Hammer.`;
+      el['caliper-score'].textContent = sum.isFinalEnd && sum.totals.red === sum.totals.gold
+        ? 'MATCH TIED'
+        : `TOTAL: RED ${sum.totals.red} – ${sum.totals.gold} GOLD`;
+      el['primary-end-btn'].textContent = sum.isFinalEnd ? 'PLAY AGAIN' : `START END ${sum.endNumber + 1} →`;
+      el['secondary-end-btn'].style.display = 'none';
     }
-
-    if (summary.boundaryPair) {
-      const bp = summary.boundaryPair;
+    if (sum.boundaryPair) {
+      const bp = sum.boundaryPair;
       const cm = (bp.diffMeters * 100).toFixed(2);
-      const aTeam = TEAMS[bp.lastCounting.stone.team].short;
-      const bTeam = TEAMS[bp.firstOpponent.stone.team].short;
-      const ordinal =
-        summary.points === 1 ? '1st' : summary.points === 2 ? '2nd' : summary.points === 3 ? '3rd' : `${summary.points}th`;
-      caliperMargin.style.display = 'block';
-      caliperMargin.textContent = `${ordinal} point margin: ${cm} cm (${aTeam} ${bp.lastCounting.dist.toFixed(3)} m vs ${bTeam} ${bp.firstOpponent.dist.toFixed(3)} m)`;
+      const ord = sum.points === 1 ? '1ST' : sum.points === 2 ? '2ND' : sum.points === 3 ? '3RD' : `${sum.points}TH`;
+      el['caliper-margin'].style.display = 'block';
+      el['caliper-margin'].innerHTML = `${ord} POINT · ${cm} cm<div style="font-size:11px;font-weight:700;color:#d6e4dc;margin-top:2px;">${TEAMS[bp.lastCounting.stone.team].short} ${bp.lastCounting.dist.toFixed(3)} m vs ${TEAMS[bp.firstOpponent.stone.team].short} ${bp.firstOpponent.dist.toFixed(3)} m</div>`;
     } else {
-      caliperMargin.style.display = 'none';
+      el['caliper-margin'].style.display = 'none';
     }
   }
 
-  function resetCaches() {
-    cache = {
-      scoreKey: '',
-      statusKey: '',
-      toastKey: '',
-      dockMode: '',
-      aimKey: '',
-      delKey: '',
-      titleOpen: null,
-    };
+  function setTitleOpen(open) {
+    const isOpen = Boolean(open);
+    cache.tp = isOpen;
+    el['title-overlay'].classList.toggle('open', isOpen);
+    hudMainEl.inert = isOpen;
   }
 
-  return { update, showEndCaliper, resetCaches };
+  return { update, syncAimDisplay, setTitleOpen, showEndCaliper, resetCaches };
 }

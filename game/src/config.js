@@ -112,6 +112,17 @@ export const CHALLENGE_SCENARIO = {
     speed: 4.45,
     turn: 1,
   },
+  down1Default: {
+    aimX: 1.17,
+    speed: 4.44,
+    turn: -1,
+  },
+  down1Sweep: {
+    startStep: 277,
+    endStep: 420,
+    startT: 2.30,
+    endT: 3.50,
+  },
 };
 
 export const PALETTE = {

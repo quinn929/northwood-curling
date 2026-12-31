@@ -1,111 +1,130 @@
-// 3D curling stone modeling: speckled granite body, striking band, team-colored dome & handle,
-// soft contact shadow, and live synchronization with physics state.
+// Sculpted LatheGeometry curling stones: beveled running base, rounded granite cheek,
+// polished striking band, glossy team collar, steel bolt ring, ergonomic gooseneck handle,
+// soft radial AO shadow, and spare stones on the closer cedar walkway racks.
 
 import * as THREE from 'three';
 import { SHEET, STONE, TEAMS } from './config.js';
-import { createGraniteTexture } from './textures.js';
+import { createGraniteTexture, createSoftShadowTexture } from './textures.js';
 
 export function createStoneManager(scene) {
   const graniteTex = createGraniteTexture();
+  const shadowTex = createSoftShadowTexture();
   const stoneGroup = new THREE.Group();
   scene.add(stoneGroup);
-
   const meshes = new Map();
+  const R = STONE.RADIUS;
+  const H = STONE.HEIGHT;
 
-  // Shared geometries
-  const bodyGeo = new THREE.CylinderGeometry(STONE.RADIUS * 0.94, STONE.RADIUS * 0.96, STONE.HEIGHT * 0.62, 28);
-  const bandGeo = new THREE.CylinderGeometry(STONE.RADIUS, STONE.RADIUS, STONE.HEIGHT * 0.28, 28);
-  const capGeo = new THREE.CylinderGeometry(STONE.RADIUS * 0.64, STONE.RADIUS * 0.78, STONE.HEIGHT * 0.24, 24);
-  const handleBaseGeo = new THREE.BoxGeometry(0.055, 0.032, 0.14);
-  const handleGripGeo = new THREE.BoxGeometry(0.042, 0.024, 0.11);
-  const shadowGeo = new THREE.CircleGeometry(STONE.RADIUS * 1.18, 24);
+  // Authentic rounded curling stone lathe profile
+  const bodyPts = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(R * 0.62, 0.0),
+    new THREE.Vector2(R * 0.78, H * 0.08),
+    new THREE.Vector2(R * 0.96, H * 0.22),
+    new THREE.Vector2(R * 1.0, H * 0.42),
+    new THREE.Vector2(R * 0.95, H * 0.66),
+    new THREE.Vector2(R * 0.78, H * 0.84),
+    new THREE.Vector2(R * 0.56, H * 0.90),
+    new THREE.Vector2(0.0, H * 0.90),
+  ];
+  const bodyGeo = new THREE.LatheGeometry(bodyPts, 32);
+  const bandGeo = new THREE.CylinderGeometry(R * 1.008, R * 1.008, H * 0.22, 32, 1, true);
+  const collarGeo = new THREE.CylinderGeometry(R * 0.54, R * 0.70, H * 0.14, 28);
+  const boltGeo = new THREE.CylinderGeometry(R * 0.19, R * 0.21, H * 0.06, 18);
+  const shadowGeo = new THREE.PlaneGeometry(R * 2.8, R * 2.8);
+  const handleCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, H * 0.94, 0.02),
+    new THREE.Vector3(0, H * 1.15, 0.045),
+    new THREE.Vector3(0, H * 1.24, 0.0),
+    new THREE.Vector3(0, H * 1.22, -0.095),
+  ]);
+  const handleGeo = new THREE.TubeGeometry(handleCurve, 14, 0.017, 10, false);
+  const tipGeo = new THREE.SphereGeometry(0.021, 10, 8);
 
   const graniteMat = new THREE.MeshStandardMaterial({
     map: graniteTex,
-    roughness: 0.42,
+    roughness: 0.34,
     metalness: 0.08,
+    envMapIntensity: 0.95,
   });
   const bandMat = new THREE.MeshStandardMaterial({
-    color: 0x9aa2a8,
-    roughness: 0.22,
-    metalness: 0.18,
+    color: 0xb4bcc2,
+    roughness: 0.16,
+    metalness: 0.28,
+    envMapIntensity: 1.2,
+  });
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0xd5dce2,
+    roughness: 0.2,
+    metalness: 0.85,
   });
   const shadowMat = new THREE.MeshBasicMaterial({
-    color: 0x0b1a26,
+    map: shadowTex,
     transparent: true,
-    opacity: 0.28,
     depthWrite: false,
   });
-
   const teamMats = {
     red: new THREE.MeshStandardMaterial({
       color: TEAMS.red.hex,
       emissive: 0x450907,
-      emissiveIntensity: 0.35,
-      roughness: 0.24,
-      metalness: 0.15,
+      emissiveIntensity: 0.32,
+      roughness: 0.19,
+      metalness: 0.18,
+      envMapIntensity: 1.15,
     }),
     gold: new THREE.MeshStandardMaterial({
       color: TEAMS.gold.hex,
       emissive: 0x4d3205,
-      emissiveIntensity: 0.35,
-      roughness: 0.24,
-      metalness: 0.15,
+      emissiveIntensity: 0.3,
+      roughness: 0.19,
+      metalness: 0.18,
+      envMapIntensity: 1.15,
     }),
   };
 
   function buildStoneMesh(team) {
     const root = new THREE.Group();
-
     const shadow = new THREE.Mesh(shadowGeo, shadowMat);
     shadow.rotation.x = -Math.PI / 2;
     shadow.position.y = 0.002;
     root.add(shadow);
-
-    const lowerBody = new THREE.Mesh(bodyGeo, graniteMat);
-    lowerBody.position.y = STONE.HEIGHT * 0.36;
-    lowerBody.castShadow = true;
-    lowerBody.receiveShadow = true;
-    root.add(lowerBody);
-
-    const strikeBand = new THREE.Mesh(bandGeo, bandMat);
-    strikeBand.position.y = STONE.HEIGHT * 0.38;
-    root.add(strikeBand);
-
-    const cap = new THREE.Mesh(capGeo, teamMats[team]);
-    cap.position.y = STONE.HEIGHT * 0.74;
-    cap.castShadow = true;
-    root.add(cap);
-
-    const handleGroup = new THREE.Group();
-    const stem = new THREE.Mesh(handleBaseGeo, teamMats[team]);
-    stem.position.set(0, STONE.HEIGHT * 0.94, 0.01);
-    handleGroup.add(stem);
-
-    const grip = new THREE.Mesh(handleGripGeo, teamMats[team]);
-    grip.position.set(0, STONE.HEIGHT * 1.12, -0.02);
-    handleGroup.add(grip);
-
-    root.add(handleGroup);
+    const body = new THREE.Mesh(bodyGeo, graniteMat);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    root.add(body);
+    const band = new THREE.Mesh(bandGeo, bandMat);
+    band.position.y = H * 0.42;
+    root.add(band);
+    const collar = new THREE.Mesh(collarGeo, teamMats[team]);
+    collar.position.y = H * 0.88;
+    collar.castShadow = true;
+    root.add(collar);
+    const bolt = new THREE.Mesh(boltGeo, steelMat);
+    bolt.position.y = H * 0.96;
+    root.add(bolt);
+    const handle = new THREE.Mesh(handleGeo, teamMats[team]);
+    handle.castShadow = true;
+    root.add(handle);
+    const tip = new THREE.Mesh(tipGeo, teamMats[team]);
+    tip.position.set(0, H * 1.22, -0.095);
+    root.add(tip);
     return root;
   }
 
-  // Waiting stones sitting on side cedar racks (pure visual atmosphere)
+  // Spare granite stones on the closer Sheet B walkway racks (z = 2.9..4.3)
   const rackGroup = new THREE.Group();
   for (let i = 0; i < 4; i++) {
     const rMesh = buildStoneMesh('red');
-    rMesh.position.set(-(SHEET.HALF_W + 0.78), 0.26, SHEET.HOG_Z + 4.35 + i * 0.48);
+    rMesh.position.set(-3.3, 0.26, 2.92 + i * 0.45);
     rackGroup.add(rMesh);
-
     const gMesh = buildStoneMesh('gold');
-    gMesh.position.set(SHEET.HALF_W + 0.78, 0.26, SHEET.HOG_Z + 4.35 + i * 0.48);
+    gMesh.position.set(3.3, 0.26, 2.92 + i * 0.45);
     rackGroup.add(gMesh);
   }
   scene.add(rackGroup);
 
   function sync(stones) {
     const alive = new Set();
-
     for (const s of stones) {
       if (!s.active) continue;
       alive.add(s.id);
@@ -118,7 +137,6 @@ export function createStoneManager(scene) {
       mesh.position.set(s.x, 0, s.z);
       mesh.rotation.y = s.angle;
     }
-
     for (const [id, mesh] of meshes.entries()) {
       if (!alive.has(id)) {
         stoneGroup.remove(mesh);
@@ -128,11 +146,16 @@ export function createStoneManager(scene) {
   }
 
   function clear() {
-    for (const mesh of meshes.values()) {
-      stoneGroup.remove(mesh);
-    }
+    for (const mesh of meshes.values()) stoneGroup.remove(mesh);
     meshes.clear();
   }
 
-  return { sync, clear, buildStoneMesh };
+  function setEnvMap(tex) {
+    for (const mat of [graniteMat, bandMat, teamMats.red, teamMats.gold]) {
+      mat.envMap = tex;
+      mat.needsUpdate = true;
+    }
+  }
+
+  return { sync, clear, buildStoneMesh, setEnvMap };
 }

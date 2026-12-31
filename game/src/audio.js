@@ -19,7 +19,6 @@ export function createAudioEngine() {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return false;
       ctx = new AudioCtx();
-
       // 2-second white noise buffer for ice slide and broom sweep synthesis
       const len = ctx.sampleRate * 2;
       noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -27,7 +26,6 @@ export function createAudioEngine() {
       for (let i = 0; i < len; i++) {
         data[i] = Math.random() * 2 - 1;
       }
-
       slideSource = ctx.createBufferSource();
       slideSource.buffer = noiseBuffer;
       slideSource.loop = true;
@@ -65,12 +63,10 @@ export function createAudioEngine() {
       if (sweepGain && ctx) sweepGain.gain.setTargetAtTime(0, ctx.currentTime, 0.04);
       return;
     }
-
     const now = ctx.currentTime;
     const norm = Math.min(1, speed / 6.5);
     slideFilter.frequency.setTargetAtTime(95 + norm * 220, now, 0.05);
     slideGain.gain.setTargetAtTime(norm > 0.03 ? 0.035 + norm * 0.075 : 0, now, 0.06);
-
     if (sweeping && speed > 0.1) {
       const pulse = 0.55 + 0.45 * Math.sin(timeSec * 22);
       sweepFilter.frequency.setTargetAtTime(1400 + pulse * 950, now, 0.03);
@@ -84,7 +80,6 @@ export function createAudioEngine() {
     if (!ensureContext()) return;
     const now = ctx.currentTime;
     const amp = Math.min(0.42, 0.09 + speed * 0.065);
-
     // Granite modal ping
     for (const freq of [1180, 1740, 2680]) {
       const osc = ctx.createOscillator();

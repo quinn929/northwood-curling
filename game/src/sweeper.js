@@ -1,346 +1,300 @@
-// Twin animated brooms, live ice brush-trail overlay texture, and crisp ice/collision particles.
+// Frosted-ice brush trail overlay texture (chevron broom strokes & smooth unswept sheen),
+// crystalline ice-mist shards, and expanding collision shockwave ring.
 
 import * as THREE from 'three';
 import { SHEET } from './config.js';
 
-function createBroomMesh(handleColor = 0xd9483b) {
-  const group = new THREE.Group();
-
-  const head = new THREE.Mesh(
-    new THREE.BoxGeometry(0.30, 0.048, 0.10),
-    new THREE.MeshStandardMaterial({ color: 0x1a2228, roughness: 0.72 })
-  );
-  head.position.y = 0.025;
-  head.castShadow = true;
-  group.add(head);
-
-  const pad = new THREE.Mesh(
-    new THREE.BoxGeometry(0.31, 0.024, 0.106),
-    new THREE.MeshStandardMaterial({ color: 0xf0c954, roughness: 0.62 })
-  );
-  pad.position.y = 0.012;
-  group.add(pad);
-
-  const shaft = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.017, 0.019, 1.18, 10),
-    new THREE.MeshStandardMaterial({ color: handleColor, roughness: 0.4, metalness: 0.14 })
-  );
-  shaft.position.set(0, 0.56, 0.24);
-  shaft.rotation.x = 0.42;
-  shaft.castShadow = true;
-  group.add(shaft);
-
-  return group;
-}
-
 export function createSweeperEffects(scene) {
   const root = new THREE.Group();
   scene.add(root);
-
-  // Brush-trail overlay canvas covering the playable sheet
   const minZ = SHEET.BACKBOARD_Z;
-  const maxZ = SHEET.RELEASE_Z + 0.8;
-  const spanZ = maxZ - minZ;
+  const spanZ = SHEET.RELEASE_Z + 0.8 - minZ;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 1536;
+  const ctx = c.getContext('2d');
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
 
-  const trailCanvas = document.createElement('canvas');
-  trailCanvas.width = 512;
-  trailCanvas.height = 1536;
-  const ctx = trailCanvas.getContext('2d');
-
-  const trailTex = new THREE.CanvasTexture(trailCanvas);
-  trailTex.colorSpace = THREE.SRGBColorSpace;
-  trailTex.anisotropy = 4;
-
-  const trailMesh = new THREE.Mesh(
+  const trail = new THREE.Mesh(
     new THREE.PlaneGeometry(SHEET.WIDTH, spanZ),
-    new THREE.MeshBasicMaterial({
-      map: trailTex,
-      transparent: true,
-      depthWrite: false,
-    })
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false })
   );
-  trailMesh.rotation.x = -Math.PI / 2;
-  trailMesh.position.set(0, 0.0025, (minZ + maxZ) * 0.5);
-  root.add(trailMesh);
+  trail.rotation.x = -Math.PI / 2;
+  trail.position.set(0, 0.0025, minZ + spanZ * 0.5);
+  trail.renderOrder = 2;
+  root.add(trail);
 
-  // Twin brooms positioned ahead of an actively swept stone
-  const broomLeft = createBroomMesh(0xc9332b);
-  const broomRight = createBroomMesh(0xe0a326);
-  broomLeft.visible = false;
-  broomRight.visible = false;
-  root.add(broomLeft);
-  root.add(broomRight);
-
-  // Lightweight particle pool for swept ice mist and granite hit sparks
-  const particles = [];
-  const pGeo = new THREE.SphereGeometry(0.036, 6, 6);
-  for (let i = 0; i < 48; i++) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-    });
+  const pGeo = new THREE.OctahedronGeometry(0.02, 0);
+  const parts = [];
+  for (let i = 0; i < 64; i++) {
+    const mat = new THREE.MeshBasicMaterial({ color: 0xf4fcff, transparent: true, opacity: 0, depthWrite: false });
     const mesh = new THREE.Mesh(pGeo, mat);
     mesh.visible = false;
     root.add(mesh);
-    particles.push({ mesh, mat, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.4 });
+    parts.push({ mesh, mat, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, life: 0, maxLife: 0.4 });
   }
 
-  let sweepPhase = 0;
-  let lastTrailPt = null;
-  let brushTick = 0;
-  let particleCursor = 0;
+  const mkWave = (r0, col) => {
+    const m = new THREE.Mesh(
+      new THREE.RingGeometry(r0, 1, 48),
+      new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0, depthWrite: false })
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.visible = false;
+    m.renderOrder = 8;
+    root.add(m);
+    return m;
+  };
+  const shockRing = mkWave(0.78, 0xffe08a);
+  const shockInner = mkWave(0.84, 0xe6f8ff);
 
-  function worldToCanvas(x, z) {
-    const u = (x + SHEET.HALF_W) / SHEET.WIDTH;
-    const v = (z - minZ) / spanZ;
-    return {
-      cx: u * trailCanvas.width,
-      cy: v * trailCanvas.height,
-    };
-  }
+  let shockLife = 0;
+  let lastPt = null;
+  let tick = 0;
+  let cursor = 0;
+  const w2c = (x, z) => ({
+    cx: ((x + SHEET.HALF_W) / SHEET.WIDTH) * 512,
+    cy: ((z - minZ) / spanZ) * 1536,
+  });
 
-  function drawTrailSegment(a, b, sweeping) {
+  function drawSeg(a, b, sweeping) {
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-
+    const dx = b.cx - a.cx;
+    const dy = b.cy - a.cy;
+    const len = Math.max(0.5, Math.hypot(dx, dy));
+    const nx = -dy / len;
+    const ny = dx / len;
+    const stroke = (style, w) => {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = w;
+      ctx.beginPath();
+      ctx.moveTo(a.cx, a.cy);
+      ctx.lineTo(b.cx, b.cy);
+      ctx.stroke();
+    };
     if (sweeping) {
-      ctx.strokeStyle = 'rgba(72, 182, 245, 0.60)';
-      ctx.lineWidth = 28;
-      ctx.beginPath();
-      ctx.moveTo(a.cx, a.cy);
-      ctx.lineTo(b.cx, b.cy);
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
-      ctx.lineWidth = 13;
-      ctx.beginPath();
-      ctx.moveTo(a.cx, a.cy);
-      ctx.lineTo(b.cx, b.cy);
-      ctx.stroke();
-
-      brushTick++;
-      if (brushTick % 2 === 0) {
-        const dx = b.cx - a.cx;
-        const dy = b.cy - a.cy;
-        const len = Math.max(1, Math.hypot(dx, dy));
-        const nx = -dy / len;
-        const ny = dx / len;
-        ctx.strokeStyle = 'rgba(218, 246, 255, 0.94)';
-        ctx.lineWidth = 3.2;
+      stroke('rgba(56,186,248,0.44)', 32);
+      stroke('rgba(255,255,255,0.74)', 10.5);
+      tick++;
+      const n = Math.max(1, Math.round(len / 5.5));
+      for (let s = 0; s < n; s++) {
+        const f = s / n;
+        const px = a.cx + dx * f;
+        const py = a.cy + dy * f;
+        const k = tick * 7 + s;
+        const sp = 13 + (k % 5) * 2.2;
+        const sl = (k % 2 ? -1 : 1) * 4.5;
+        ctx.strokeStyle = k % 2 ? 'rgba(130,222,255,0.72)' : 'rgba(244,253,255,0.85)';
+        ctx.lineWidth = 2.6;
         ctx.beginPath();
-        ctx.moveTo(b.cx - nx * 16, b.cy - ny * 16);
-        ctx.lineTo(b.cx + nx * 16, b.cy + ny * 16);
+        ctx.moveTo(px - nx * sp + (dx / len) * sl, py - ny * sp + (dy / len) * sl);
+        ctx.lineTo(px + nx * sp - (dx / len) * sl, py + ny * sp - (dy / len) * sl);
         ctx.stroke();
+        if (k % 3 === 0) {
+          const sd = k % 6 ? -1 : 1;
+          ctx.fillStyle = 'rgba(232,249,255,0.75)';
+          ctx.beginPath();
+          ctx.arc(px + nx * sd * (16 + (k % 7)), py + ny * sd * (16 + (k % 7)), 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     } else {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-      ctx.lineWidth = 8.5;
-      ctx.beginPath();
-      ctx.moveTo(a.cx, a.cy);
-      ctx.lineTo(b.cx, b.cy);
-      ctx.stroke();
+      stroke('rgba(120,178,212,0.28)', 8.5);
+      stroke('rgba(255,255,255,0.45)', 3.5);
     }
     ctx.restore();
   }
 
-  function spawnParticle(x, y, z, vx, vy, vz, colorHex = 0xeaf7ff, maxLife = 0.45) {
-    const p = particles[particleCursor];
-    particleCursor = (particleCursor + 1) % particles.length;
+  function spawn(x, y, z, vx, vy, vz, col = 0xf2fbff, life = 0.42, sc = 1) {
+    const p = parts[cursor];
+    cursor = (cursor + 1) % parts.length;
     p.mesh.position.set(x, y, z);
-    p.vx = vx;
-    p.vy = vy;
-    p.vz = vz;
-    p.life = maxLife;
-    p.maxLife = maxLife;
-    p.mat.color.setHex(colorHex);
-    p.mat.opacity = 0.9;
-    p.mesh.scale.setScalar(1);
+    p.mesh.scale.set(sc * 1.4, sc * 0.7, sc * 0.9);
+    Object.assign(p, { vx, vy, vz, rx: (vx + vz) * 4, ry: (vy - vx) * 5, life, maxLife: life });
+    p.mat.color.setHex(col);
+    p.mat.opacity = 0.92;
     p.mesh.visible = true;
   }
 
-  function emitImpactBurst(x, z, intensity = 1) {
-    const count = Math.min(24, Math.max(8, Math.round(intensity * 12)));
-    for (let i = 0; i < count; i++) {
-      const ang = (i / count) * Math.PI * 2 + (i % 3) * 0.2;
-      const spd = 1.05 + (i % 4) * 0.55;
-      spawnParticle(
-        x,
-        0.07,
-        z,
-        Math.cos(ang) * spd,
-        0.85 + (i % 3) * 0.4,
-        Math.sin(ang) * spd,
-        i % 3 === 0 ? 0xffd15c : i % 2 === 0 ? 0x3ec5ff : 0xffffff,
-        0.48
-      );
-    }
-  }
-
-  function recordMotion(stone, sweeping, dt) {
-    if (!stone || !stone.active) {
-      broomLeft.visible = false;
-      broomRight.visible = false;
-      lastTrailPt = null;
-      return;
-    }
-
-    const speed = Math.hypot(stone.vx, stone.vz);
-    if (speed < 0.08) {
-      broomLeft.visible = false;
-      broomRight.visible = false;
-      return;
-    }
-
-    const ux = stone.vx / speed;
-    const uz = stone.vz / speed;
-    const px = -uz;
-    const pz = ux;
-
-    if (sweeping) {
-      sweepPhase += dt * 22;
-      const osc = Math.sin(sweepPhase) * 0.14;
-      const ahead = 0.44;
-
-      broomLeft.visible = true;
-      broomRight.visible = true;
-      broomLeft.position.set(
-        stone.x + ux * ahead + px * (-0.17 + osc),
-        0,
-        stone.z + uz * ahead + pz * (-0.17 + osc)
-      );
-      broomRight.position.set(
-        stone.x + ux * (ahead + 0.14) + px * (0.17 - osc),
-        0,
-        stone.z + uz * (ahead + 0.14) + pz * (0.17 - osc)
-      );
-      const yaw = Math.atan2(ux, uz);
-      broomLeft.rotation.y = yaw + 0.18;
-      broomRight.rotation.y = yaw - 0.18;
-
-      if (Math.random() < 0.65) {
-        spawnParticle(
-          stone.x + ux * ahead + px * osc,
+  return {
+    recordMotion(st, sweeping) {
+      if (!st?.active) {
+        lastPt = null;
+        return;
+      }
+      const spd = Math.hypot(st.vx, st.vz);
+      if (spd < 0.08) return;
+      if (sweeping && Math.random() < 0.55) {
+        const ux = st.vx / spd;
+        const uz = st.vz / spd;
+        const px = -uz;
+        const pz = ux;
+        const sd = Math.random() < 0.5 ? -1 : 1;
+        spawn(
+          st.x + ux * 0.42 + px * sd * Math.random() * 0.16,
           0.03,
-          stone.z + uz * ahead + pz * osc,
-          px * (Math.random() - 0.5) * 0.8,
+          st.z + uz * 0.42 + pz * sd * Math.random() * 0.16,
+          px * sd * (0.3 + Math.random() * 0.55),
           0.35 + Math.random() * 0.35,
-          pz * (Math.random() - 0.5) * 0.8,
+          pz * sd * (0.3 + Math.random() * 0.55),
           0xf2fbff,
-          0.35
+          0.34,
+          0.72
         );
       }
-    } else {
-      broomLeft.visible = false;
-      broomRight.visible = false;
-    }
-
-    const pt = worldToCanvas(stone.x, stone.z);
-    if (lastTrailPt) {
-      const distPx = Math.hypot(pt.cx - lastTrailPt.cx, pt.cy - lastTrailPt.cy);
-      if (distPx > 1.2) {
-        drawTrailSegment(lastTrailPt, pt, sweeping);
-        trailTex.needsUpdate = true;
-        lastTrailPt = pt;
+      const pt = w2c(st.x, st.z);
+      if (!lastPt) {
+        lastPt = pt;
+        return;
       }
-    } else {
-      lastTrailPt = pt;
-    }
-  }
-
-  function paintStaticTrail(points) {
-    if (!points || points.length < 2) return;
-    brushTick = 0;
-    for (let i = 1; i < points.length; i++) {
-      const a = worldToCanvas(points[i - 1].x, points[i - 1].z);
-      const b = worldToCanvas(points[i].x, points[i].z);
-      drawTrailSegment(a, b, points[i].sweeping);
-      lastTrailPt = b;
-    }
-    trailTex.needsUpdate = true;
-  }
-
-  function showBroomsAt(stone, phase = 0.5) {
-    if (!stone) return;
-    const speed = Math.max(0.1, Math.hypot(stone.vx, stone.vz));
-    const ux = stone.vx / speed;
-    const uz = stone.vz / speed;
-    const px = -uz;
-    const pz = ux;
-    const osc = Math.sin(phase) * 0.14;
-    const ahead = 0.44;
-    broomLeft.visible = true;
-    broomRight.visible = true;
-    broomLeft.position.set(
-      stone.x + ux * ahead + px * (-0.17 + osc),
-      0,
-      stone.z + uz * ahead + pz * (-0.17 + osc)
-    );
-    broomRight.position.set(
-      stone.x + ux * (ahead + 0.14) + px * (0.17 - osc),
-      0,
-      stone.z + uz * (ahead + 0.14) + pz * (0.17 - osc)
-    );
-    const yaw = Math.atan2(ux, uz);
-    broomLeft.rotation.y = yaw + 0.18;
-    broomRight.rotation.y = yaw - 0.18;
-  }
-
-  function updateParticles(dt) {
-    for (const p of particles) {
-      if (p.life <= 0) continue;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.mesh.visible = false;
+      if (Math.hypot(pt.cx - lastPt.cx, pt.cy - lastPt.cy) > 1.2) {
+        drawSeg(lastPt, pt, sweeping);
+        tex.needsUpdate = true;
+        lastPt = pt;
+      }
+    },
+    paintStaticTrail(pts) {
+      if (!pts || pts.length < 2) return;
+      tick = 0;
+      for (let i = 1; i < pts.length; i++) {
+        const a = w2c(pts[i - 1].x, pts[i - 1].z);
+        const b = w2c(pts[i].x, pts[i].z);
+        drawSeg(a, b, pts[i].sweeping);
+        lastPt = b;
+      }
+      tex.needsUpdate = true;
+    },
+    paintStoneTrail(pts, color = 'rgba(242,198,86,0.58)', width = 7.5) {
+      if (!pts || pts.length < 2) return;
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      const p0 = w2c(pts[0].x, pts[0].z);
+      ctx.moveTo(p0.cx, p0.cy);
+      for (let i = 1; i < pts.length; i++) {
+        const pi = w2c(pts[i].x, pts[i].z);
+        ctx.lineTo(pi.cx, pi.cy);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,250,235,0.6)';
+      ctx.lineWidth = width * 0.36;
+      ctx.stroke();
+      ctx.restore();
+      tex.needsUpdate = true;
+    },
+    emitSweepMist(st, count = 14) {
+      if (!st) return;
+      const spd = Math.max(0.1, Math.hypot(st.vx, st.vz));
+      const ux = st.vx / spd;
+      const uz = st.vz / spd;
+      const px = -uz;
+      const pz = ux;
+      for (let i = 0; i < count; i++) {
+        const f = i / Math.max(1, count - 1);
+        const sd = i % 2 ? -1 : 1;
+        spawn(
+          st.x + ux * (0.28 + f * 0.36) + px * sd * (0.08 + (i % 4) * 0.06),
+          0.04 + (i % 3) * 0.03,
+          st.z + uz * (0.28 + f * 0.36) + pz * sd * (0.08 + (i % 4) * 0.06),
+          px * sd * (0.45 + (i % 3) * 0.25),
+          0.55 + (i % 3) * 0.28,
+          pz * sd * (0.45 + (i % 3) * 0.25),
+          i % 3 ? 0xffffff : 0xb4ecff,
+          0.38,
+          0.72 + (i % 3) * 0.22
+        );
+      }
+    },
+    emitImpactBurst(x, z, intensity = 1) {
+      const n = Math.min(28, Math.max(10, Math.round(intensity * 13)));
+      for (let i = 0; i < n; i++) {
+        const ang = (i / n) * Math.PI * 2 + (i % 3) * 0.19;
+        const spd = 1.15 + (i % 4) * 0.52;
+        spawn(
+          x,
+          0.08,
+          z,
+          Math.cos(ang) * spd,
+          0.95 + (i % 3) * 0.42,
+          Math.sin(ang) * spd,
+          i % 3 === 0 ? 0xffd76a : i % 2 ? 0xffffff : 0x62d9ff,
+          0.46,
+          0.85 + (i % 3) * 0.25
+        );
+      }
+      shockRing.position.set(x, 0.016, z);
+      shockRing.scale.setScalar(0.18);
+      shockRing.material.opacity = 0.92;
+      shockRing.visible = true;
+      shockInner.position.set(x, 0.018, z);
+      shockInner.scale.setScalar(0.12);
+      shockInner.material.opacity = 0.95;
+      shockInner.visible = true;
+      shockLife = 0.42;
+    },
+    updateParticles(dt) {
+      for (const p of parts) {
+        if (p.life <= 0) continue;
+        p.life -= dt;
+        if (p.life <= 0) {
+          p.mesh.visible = false;
+          p.mat.opacity = 0;
+          continue;
+        }
+        p.vy -= 2.8 * dt;
+        p.mesh.position.x += p.vx * dt;
+        p.mesh.position.y = Math.max(0.01, p.mesh.position.y + p.vy * dt);
+        p.mesh.position.z += p.vz * dt;
+        p.mesh.rotation.x += p.rx * dt;
+        p.mesh.rotation.y += p.ry * dt;
+        p.mat.opacity = (p.life / p.maxLife) * 0.92;
+      }
+      if (shockLife > 0) {
+        shockLife -= dt;
+        if (shockLife <= 0) {
+          shockRing.visible = false;
+          shockInner.visible = false;
+          shockRing.material.opacity = 0;
+          shockInner.material.opacity = 0;
+        } else {
+          const k = 1 - shockLife / 0.42;
+          shockRing.scale.setScalar(0.2 + k * 0.92);
+          shockRing.material.opacity = (1 - k) * 0.9;
+          shockInner.scale.setScalar(0.14 + k * 0.62);
+          shockInner.material.opacity = (1 - k) * 0.88;
+        }
+      }
+    },
+    resetTrail() {
+      ctx.clearRect(0, 0, 512, 1536);
+      tex.needsUpdate = true;
+      lastPt = null;
+      tick = 0;
+      shockLife = 0;
+      shockRing.visible = false;
+      shockInner.visible = false;
+      for (const p of parts) {
+        p.life = 0;
         p.mat.opacity = 0;
-        continue;
+        p.mesh.visible = false;
       }
-      p.vy -= 2.8 * dt;
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y = Math.max(0.01, p.mesh.position.y + p.vy * dt);
-      p.mesh.position.z += p.vz * dt;
-      const t = p.life / p.maxLife;
-      p.mat.opacity = t * 0.9;
-      p.mesh.scale.setScalar(0.5 + 0.7 * t);
-    }
-  }
-
-  function resetTrail() {
-    ctx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
-    trailTex.needsUpdate = true;
-    lastTrailPt = null;
-    brushTick = 0;
-    broomLeft.visible = false;
-    broomRight.visible = false;
-    for (const p of particles) {
-      p.life = 0;
-      p.mat.opacity = 0;
-      p.mesh.visible = false;
-    }
-  }
-
-  function beginNewShot() {
-    ctx.save();
-    ctx.globalCompositeOperation = 'destination-out';
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    ctx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
-    ctx.restore();
-    trailTex.needsUpdate = true;
-    lastTrailPt = null;
-    brushTick = 0;
-    broomLeft.visible = false;
-    broomRight.visible = false;
-  }
-
-  return {
-    recordMotion,
-    paintStaticTrail,
-    showBroomsAt,
-    emitImpactBurst,
-    updateParticles,
-    resetTrail,
-    beginNewShot,
+    },
+    beginNewShot() {
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(0, 0, 512, 1536);
+      ctx.restore();
+      tex.needsUpdate = true;
+      lastPt = null;
+      tick = 0;
+    },
   };
 }

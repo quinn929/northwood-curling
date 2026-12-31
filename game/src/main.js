@@ -1,432 +1,74 @@
-// Main bootstrap, WebGL renderer setup, reusable trajectory buffers,
-// dual-mode Last-Rock challenge, locked delivery telemetry, and AI state machine.
+// Main bootstrap: WebGL renderer, selectable HIGH/LITE perf mode, PMREM reflections,
+// displayed-aim fidelity, physics-derived Coach outcomes, 3D curlers, and AI Skip loop.
 
 import * as THREE from 'three';
 import { chooseAiShot } from './ai.js';
 import { createAudioEngine } from './audio.js';
 import { createCameraRig } from './camera.js';
-import { CHALLENGE_SCENARIO, PHYSICS, SHEET, STONE, TEAMS, WEIGHT_BOUNDS } from './config.js';
+import { CHALLENGE_SCENARIO, PHYSICS, SHEET, STONE, WEIGHT_BOUNDS } from './config.js';
+import { createCurlersRig } from './curlers.js';
 import { createHud } from './hud.js';
 import { createInputController } from './input.js';
-import {
-  createStoneBody,
-  isAnyStoneMoving,
-  isSweepPlanActive,
-  launchVelocity,
-  predictRemainingPath,
-  simulateShot,
-  stepPhysics,
-} from './physics.js';
+import { buildOverlayVisuals } from './overlays.js';
+import { createStoneBody, isAnyStoneMoving, isSweepPlanActive, launchVelocity, predictRemainingPath, simulateShot, stepPhysics } from './physics.js';
 import { buildCurlingRink } from './rink.js';
 import { createRng } from './rng.js';
-import {
-  advanceToNextEnd,
-  completeCurrentEnd,
-  createChallengeMatchState,
-  createMatchState,
-  currentThrowTeam,
-  distanceToButton,
-  evaluateHouseScore,
-  finalizeSettledShot,
-  isChallengeMode,
-  snapshotPreShotGuards,
-} from './rules.js';
+import { advanceToNextEnd, completeCurrentEnd, createChallengeMatchState, createMatchState, currentThrowTeam, distanceToButton, evaluateHouseScore, finalizeSettledShot, isChallengeMode, snapshotPreShotGuards } from './rules.js';
 import { applyShotPreset, parseShotQuery } from './shots.js';
 import { createStoneManager } from './stones.js';
 import { createSweeperEffects } from './sweeper.js';
+import { createClubEnvTexture } from './textures.js';
 
-function createReusableRibbon(color, maxSegments, opacity = 0.88) {
-  const maxVerts = (maxSegments + 1) * 2;
-  const positions = new Float32Array(maxVerts * 3);
-  const indices = new Uint16Array(maxSegments * 6);
-  for (let i = 0; i < maxSegments; i++) {
-    const a = i * 2;
-    const base = i * 6;
-    indices[base] = a;
-    indices[base + 1] = a + 2;
-    indices[base + 2] = a + 1;
-    indices[base + 3] = a + 1;
-    indices[base + 4] = a + 2;
-    indices[base + 5] = a + 3;
-  }
-  const geo = new THREE.BufferGeometry();
-  const posAttr = new THREE.BufferAttribute(positions, 3);
-  posAttr.setUsage(THREE.DynamicDrawUsage);
-  geo.setAttribute('position', posAttr);
-  geo.setIndex(new THREE.BufferAttribute(indices, 1));
-  geo.setDrawRange(0, 0);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const r2 = (v) => Math.round(v * 100) / 100;
+const defaultCoachFor = (mode, scoreVariant = 'down1') => mode === 'challenge_free' && scoreVariant === 'down1';
 
-  const mat = new THREE.MeshBasicMaterial({
-    color,
-    side: THREE.DoubleSide,
-    transparent: true,
-    opacity,
-    depthWrite: false,
-  });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.frustumCulled = false;
-
-  function update(points, halfWidth, y) {
-    if (!points || points.length < 2) {
-      mesh.visible = false;
-      geo.setDrawRange(0, 0);
-      return;
-    }
-    mesh.visible = true;
-    const count = Math.min(points.length, maxSegments + 1);
-    for (let i = 0; i < count; i++) {
-      const prev = points[Math.max(0, i - 1)];
-      const next = points[Math.min(count - 1, i + 1)];
-      const dx = next.x - prev.x;
-      const dz = next.z - prev.z;
-      const len = Math.max(1e-5, Math.hypot(dx, dz));
-      const nx = -dz / len;
-      const nz = dx / len;
-      const b = i * 6;
-      positions[b] = points[i].x - nx * halfWidth;
-      positions[b + 1] = y;
-      positions[b + 2] = points[i].z - nz * halfWidth;
-      positions[b + 3] = points[i].x + nx * halfWidth;
-      positions[b + 4] = y;
-      positions[b + 5] = points[i].z + nz * halfWidth;
-    }
-    posAttr.needsUpdate = true;
-    geo.setDrawRange(0, (count - 1) * 6);
-  }
-
-  return { mesh, update };
-}
-
-function createReusableDashRibbon(color, maxDashes) {
-  const positions = new Float32Array(maxDashes * 4 * 3);
-  const indices = new Uint16Array(maxDashes * 6);
-  for (let i = 0; i < maxDashes; i++) {
-    const v = i * 4;
-    const b = i * 6;
-    indices[b] = v;
-    indices[b + 1] = v + 2;
-    indices[b + 2] = v + 1;
-    indices[b + 3] = v + 1;
-    indices[b + 4] = v + 2;
-    indices[b + 5] = v + 3;
-  }
-  const geo = new THREE.BufferGeometry();
-  const posAttr = new THREE.BufferAttribute(positions, 3);
-  posAttr.setUsage(THREE.DynamicDrawUsage);
-  geo.setAttribute('position', posAttr);
-  geo.setIndex(new THREE.BufferAttribute(indices, 1));
-  geo.setDrawRange(0, 0);
-
-  const mat = new THREE.MeshBasicMaterial({
-    color,
-    side: THREE.DoubleSide,
-    transparent: true,
-    opacity: 0.94,
-    depthWrite: false,
-  });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.frustumCulled = false;
-
-  function update(points, halfWidth, y, dashLen = 0.22, gapLen = 0.16) {
-    if (!points || points.length < 2) {
-      mesh.visible = false;
-      geo.setDrawRange(0, 0);
-      return;
-    }
-    mesh.visible = true;
-    let dashCount = 0;
-    let acc = 0;
-    const period = dashLen + gapLen;
-
-    for (let i = 1; i < points.length && dashCount < maxDashes; i++) {
-      const a = points[i - 1];
-      const b = points[i];
-      const dx = b.x - a.x;
-      const dz = b.z - a.z;
-      const segLen = Math.hypot(dx, dz);
-      if (segLen < 1e-4) continue;
-      const ux = dx / segLen;
-      const uz = dz / segLen;
-      const nx = -uz;
-      const nz = ux;
-
-      let local = 0;
-      while (local < segLen && dashCount < maxDashes) {
-        const phase = (acc + local) % period;
-        if (phase < dashLen) {
-          const drawLen = Math.min(dashLen - phase, segLen - local);
-          if (drawLen > 0.025) {
-            const sx = a.x + ux * local;
-            const sz = a.z + uz * local;
-            const ex = sx + ux * drawLen;
-            const ez = sz + uz * drawLen;
-            const base = dashCount * 12;
-            positions[base] = sx - nx * halfWidth;
-            positions[base + 1] = y;
-            positions[base + 2] = sz - nz * halfWidth;
-            positions[base + 3] = sx + nx * halfWidth;
-            positions[base + 4] = y;
-            positions[base + 5] = sz + nz * halfWidth;
-            positions[base + 6] = ex - nx * halfWidth;
-            positions[base + 7] = y;
-            positions[base + 8] = ez - nz * halfWidth;
-            positions[base + 9] = ex + nx * halfWidth;
-            positions[base + 10] = y;
-            positions[base + 11] = ez + nz * halfWidth;
-            dashCount++;
-          }
-          local += Math.max(0.025, drawLen);
-        } else {
-          local += Math.max(0.025, period - phase);
-        }
-      }
-      acc += segLen;
-    }
-
-    posAttr.needsUpdate = true;
-    geo.setDrawRange(0, dashCount * 6);
-  }
-
-  return { mesh, update };
-}
-
-function buildOverlayVisuals(scene) {
-  const aimGroup = new THREE.Group();
-  scene.add(aimGroup);
-
-  const skipTarget = new THREE.Group();
-  const targetRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.11, 0.16, 28),
-    new THREE.MeshBasicMaterial({ color: 0xffd35a, side: THREE.DoubleSide, transparent: true, opacity: 0.92 })
-  );
-  targetRing.rotation.x = -Math.PI / 2;
-  targetRing.position.y = 0.008;
-  skipTarget.add(targetRing);
-
-  const broomHead = new THREE.Mesh(
-    new THREE.BoxGeometry(0.28, 0.04, 0.08),
-    new THREE.MeshStandardMaterial({ color: 0x20272e })
-  );
-  broomHead.position.y = 0.025;
-  skipTarget.add(broomHead);
-
-  const broomPole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.015, 0.018, 1.05, 8),
-    new THREE.MeshStandardMaterial({ color: 0xe6a632 })
-  );
-  broomPole.position.set(0, 0.52, -0.05);
-  broomPole.rotation.x = -0.12;
-  skipTarget.add(broomPole);
-  aimGroup.add(skipTarget);
-
-  const naturalRibbon = createReusableRibbon(0xffbe3b, 600, 0.85);
-  const sweptRibbon = createReusableRibbon(0x4be3ff, 600, 0.9);
-  aimGroup.add(naturalRibbon.mesh, sweptRibbon.mesh);
-
-  const naturalStopRing = new THREE.Mesh(
-    new THREE.RingGeometry(STONE.RADIUS * 0.84, STONE.RADIUS * 1.15, 28),
-    new THREE.MeshBasicMaterial({ color: 0xffbe3b, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
-  );
-  naturalStopRing.rotation.x = -Math.PI / 2;
-  naturalStopRing.position.y = 0.01;
-  aimGroup.add(naturalStopRing);
-
-  const sweptStopRing = new THREE.Mesh(
-    new THREE.RingGeometry(STONE.RADIUS * 0.88, STONE.RADIUS * 1.22, 32),
-    new THREE.MeshBasicMaterial({ color: 0x4be3ff, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })
-  );
-  sweptStopRing.rotation.x = -Math.PI / 2;
-  sweptStopRing.position.y = 0.012;
-  aimGroup.add(sweptStopRing);
-
-  // Delivery dashed prediction line & projected finish ring
-  const predGroup = new THREE.Group();
-  predGroup.visible = false;
-  scene.add(predGroup);
-
-  const predDash = createReusableDashRibbon(0x48dcff, 120);
-  const predStopRing = new THREE.Mesh(
-    new THREE.RingGeometry(STONE.RADIUS * 0.88, STONE.RADIUS * 1.20, 32),
-    new THREE.MeshBasicMaterial({ color: 0x48dcff, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })
-  );
-  predStopRing.rotation.x = -Math.PI / 2;
-  predStopRing.position.y = 0.013;
-  predGroup.add(predDash.mesh, predStopRing);
-
-  // Subtle brass shot-rock indicator around the closest stone in the house
-  const shotRockRing = new THREE.Mesh(
-    new THREE.RingGeometry(STONE.RADIUS * 1.18, STONE.RADIUS * 1.44, 32),
-    new THREE.MeshBasicMaterial({ color: 0xf4c95d, side: THREE.DoubleSide, transparent: true, opacity: 0.88 })
-  );
-  shotRockRing.rotation.x = -Math.PI / 2;
-  shotRockRing.position.y = 0.008;
-  shotRockRing.visible = false;
-  scene.add(shotRockRing);
-
-  // End measurement brass caliper ring + boundary stone radial spokes
-  const caliperGroup = new THREE.Group();
-  caliperGroup.visible = false;
-  scene.add(caliperGroup);
-
-  const caliperRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.95, 1.0, 72),
-    new THREE.MeshBasicMaterial({ color: 0xf4c95d, side: THREE.DoubleSide, transparent: true, opacity: 0.92 })
-  );
-  caliperRing.rotation.x = -Math.PI / 2;
-  caliperRing.position.set(0, 0.011, SHEET.TEE_Z);
-  caliperGroup.add(caliperRing);
-
-  const oppRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.95, 1.0, 72),
-    new THREE.MeshBasicMaterial({ color: 0xffd782, side: THREE.DoubleSide, transparent: true, opacity: 0.45 })
-  );
-  oppRing.rotation.x = -Math.PI / 2;
-  oppRing.position.set(0, 0.010, SHEET.TEE_Z);
-  caliperGroup.add(oppRing);
-
-  const spokeCount = createReusableRibbon(0xf06459, 4, 0.92);
-  const spokeOpp = createReusableRibbon(0xffd366, 4, 0.92);
-  const boundaryRingA = new THREE.Mesh(
-    new THREE.RingGeometry(STONE.RADIUS * 1.18, STONE.RADIUS * 1.50, 32),
-    new THREE.MeshBasicMaterial({ color: 0xf06459, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })
-  );
-  boundaryRingA.rotation.x = -Math.PI / 2;
-  boundaryRingA.position.y = 0.014;
-  const boundaryRingB = new THREE.Mesh(
-    new THREE.RingGeometry(STONE.RADIUS * 1.18, STONE.RADIUS * 1.50, 32),
-    new THREE.MeshBasicMaterial({ color: 0xffd366, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })
-  );
-  boundaryRingB.rotation.x = -Math.PI / 2;
-  boundaryRingB.position.y = 0.014;
-  caliperGroup.add(spokeCount.mesh, spokeOpp.mesh, boundaryRingA, boundaryRingB);
-
-  function setAimPaths({ aimX, naturalPath, naturalEnd, sweptPath, sweptEnd, visible }) {
-    aimGroup.visible = visible;
-    if (!visible) return;
-
-    skipTarget.position.set(aimX, 0, SHEET.TEE_Z);
-    naturalRibbon.update(naturalPath, 0.028, 0.010);
-    sweptRibbon.update(sweptPath, 0.026, 0.013);
-
-    if (naturalEnd && naturalEnd.active) {
-      naturalStopRing.visible = true;
-      naturalStopRing.position.set(naturalEnd.x, 0.010, naturalEnd.z);
-    } else {
-      naturalStopRing.visible = false;
-    }
-
-    if (sweptEnd && sweptEnd.active) {
-      sweptStopRing.visible = true;
-      sweptStopRing.position.set(sweptEnd.x, 0.013, sweptEnd.z);
-    } else {
-      sweptStopRing.visible = false;
-    }
-  }
-
-  function setDeliveryPrediction(predPath, finalStone, visible) {
-    predGroup.visible = visible && Boolean(predPath && predPath.length >= 2);
-    if (!predGroup.visible) return;
-    predDash.update(predPath, 0.028, 0.014, 0.24, 0.16);
-    if (finalStone && finalStone.active) {
-      predStopRing.visible = true;
-      predStopRing.position.set(finalStone.x, 0.014, finalStone.z);
-    } else {
-      predStopRing.visible = false;
-    }
-  }
-
-  function setShotRockMarker(stones, phase) {
-    if (phase === 'end_summary' || phase === 'match_over') {
-      shotRockRing.visible = false;
-      return;
-    }
-    const house = evaluateHouseScore(stones);
-    if (!house.leader || house.ordered.length === 0) {
-      shotRockRing.visible = false;
-      return;
-    }
-    const closest = house.ordered[0].stone;
-    shotRockRing.visible = true;
-    shotRockRing.position.set(closest.x, 0.008, closest.z);
-    shotRockRing.material.color.setHex(closest.team === 'red' ? 0xf06459 : 0xffd366);
-  }
-
-  function setCaliper(stones, summary) {
-    if (!summary || !summary.winner) {
-      caliperGroup.visible = false;
-      return;
-    }
-    const house = evaluateHouseScore(stones);
-    if (house.ordered.length === 0) {
-      caliperGroup.visible = false;
-      return;
-    }
-    caliperGroup.visible = true;
-
-    const lastCounting = summary.boundaryPair
-      ? summary.boundaryPair.lastCounting
-      : house.ordered[Math.min(house.ordered.length - 1, Math.max(0, summary.points - 1))];
-    const rA = Math.max(0.08, lastCounting.dist);
-    caliperRing.scale.set(rA, rA, 1);
-
-    if (summary.boundaryPair) {
-      const bp = summary.boundaryPair;
-      const rB = Math.max(0.08, bp.firstOpponent.dist);
-      oppRing.visible = true;
-      oppRing.scale.set(rB, rB, 1);
-
-      const sA = bp.lastCounting.stone;
-      const sB = bp.firstOpponent.stone;
-      spokeCount.update([{ x: 0, z: SHEET.TEE_Z }, { x: sA.x, z: sA.z }], 0.018, 0.013);
-      spokeOpp.update([{ x: 0, z: SHEET.TEE_Z }, { x: sB.x, z: sB.z }], 0.018, 0.012);
-      spokeCount.mesh.material.color.setHex(sA.team === 'red' ? 0xf06459 : 0xffd366);
-      spokeOpp.mesh.material.color.setHex(sB.team === 'red' ? 0xf06459 : 0xffd366);
-      boundaryRingA.visible = true;
-      boundaryRingB.visible = true;
-      boundaryRingA.position.set(sA.x, 0.014, sA.z);
-      boundaryRingB.position.set(sB.x, 0.014, sB.z);
-      boundaryRingA.material.color.setHex(sA.team === 'red' ? 0xf06459 : 0xffd366);
-      boundaryRingB.material.color.setHex(sB.team === 'red' ? 0xf06459 : 0xffd366);
-    } else {
-      oppRing.visible = false;
-      spokeCount.update([], 0.018, 0.013);
-      spokeOpp.update([], 0.018, 0.012);
-      boundaryRingA.visible = false;
-      boundaryRingB.visible = false;
-    }
-  }
-
-  return { setAimPaths, setDeliveryPrediction, setShotRockMarker, setCaliper };
-}
-
-function formatFinishLabel(finalStone, hogged, through, board) {
-  if (hogged) return 'Hogged (short)';
+function formatFinish(s, hogged, through, board) {
+  if (hogged) return 'Hogged';
   if (through) return 'Through back';
   if (board) return 'Out of bounds';
-  if (!finalStone || !finalStone.active) return 'Out of play';
-  const dist = distanceToButton(finalStone);
-  if (dist < 0.25) return `${(dist * 100).toFixed(1)} cm to center`;
-  if (finalStone.z > SHEET.R_12FT) {
-    return `${(finalStone.z - SHEET.R_12FT).toFixed(2)} m short`;
-  }
-  if (dist <= SHEET.R_12FT + STONE.RADIUS) {
-    return `${dist.toFixed(2)} m to center`;
-  }
-  return `${dist.toFixed(2)} m (outside)`;
+  if (!s?.active) return 'Out of play';
+  const d = distanceToButton(s);
+  if (d < 0.25) return `${(d * 100).toFixed(1)} cm pin`;
+  if (s.z > SHEET.R_12FT) return `${(s.z - SHEET.R_12FT).toFixed(2)} m short`;
+  return d <= SHEET.R_12FT + STONE.RADIUS ? `${d.toFixed(2)} m center` : `${d.toFixed(2)} m out`;
 }
 
 function formatCompactNoSweep(sim) {
-  if (!sim || !sim.shooter) return '—';
-  if (sim.shooter.hogged) return 'Hogged';
-  if (sim.shooter.outOfBounds) {
-    return sim.shooter.z < SHEET.BACK_Z - STONE.RADIUS ? 'Through back' : 'Out of bounds';
+  const s = sim?.shooter;
+  if (!s) return '—';
+  if (s.hogged) return 'Hogged';
+  if (s.outOfBounds) return s.z < SHEET.BACK_Z - STONE.RADIUS ? 'Through back' : 'Out of bounds';
+  const d = distanceToButton(s);
+  if (s.z > 0.3 && d > 0.65) return `${d.toFixed(2)} m short`;
+  return d < 0.25 ? `${(d * 100).toFixed(1)} cm pin` : `${d.toFixed(2)} m center`;
+}
+
+export function evalCoachOutcome(matchState, settledStones) {
+  const live = settledStones.filter((s) => s.active);
+  const res = evaluateHouseScore(live);
+  let r = matchState.totals.red;
+  let g = matchState.totals.gold;
+  if (res.leader === 'red') r += res.points;
+  else if (res.leader === 'gold') g += res.points;
+  const tag = r > g ? 'WIN' : r === g ? 'TIE' : 'LOSS';
+  const kind = r > g ? 'win' : r === g ? 'tie' : 'loss';
+  return { red: r, gold: g, short: `${r}–${g}`, label: `${r}–${g} ${tag}`, kind };
+}
+
+function pickDeflectedPath(movedPaths, excludeId = null) {
+  if (!movedPaths) return null;
+  let best = null;
+  let bestDist = 0.015;
+  for (const [id, pts] of Object.entries(movedPaths)) {
+    if (id === excludeId || pts.length < 2) continue;
+    const d = Math.hypot(pts[pts.length - 1].x - pts[0].x, pts[pts.length - 1].z - pts[0].z);
+    if (d > bestDist) {
+      bestDist = d;
+      best = pts;
+    }
   }
-  const d = distanceToButton(sim.shooter);
-  if (sim.shooter.z > 0.3 && d > 0.65) {
-    return `${d.toFixed(2)} m short`;
-  }
-  if (d < 0.25) return `${(d * 100).toFixed(1)} cm pin`;
-  return `${d.toFixed(2)} m center`;
+  return best;
 }
 
 function boot() {
@@ -434,207 +76,198 @@ function boot() {
   const hudRoot = document.getElementById('hud');
   const query = parseShotQuery();
   const rng = createRng(query.seed);
+  const urlPerf = new URLSearchParams(window.location.search).get('perf');
+  let perfMode = urlPerf === 'lite' ? 'lite' : 'high';
+  let menuSelection = { mode: 'challenge_free', totalEnds: 4, scoreVariant: 'down1' };
+  let coachOverride = null; // null = follow mode default, boolean = explicit user choice
+  let coachPreview = defaultCoachFor(menuSelection.mode, menuSelection.scoreVariant);
 
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: perfMode !== 'lite', powerPreference: 'high-performance' });
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.06;
+  renderer.toneMappingExposure = 1.08;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x11201b);
-  scene.fog = new THREE.Fog(0x11201b, 22, 42);
+  scene.background = new THREE.Color(0x131d19);
+  scene.fog = new THREE.Fog(0x131d19, 24, 46);
 
-  const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 70);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envSrc = createClubEnvTexture();
+  const envTex = pmrem.fromEquirectangular(envSrc).texture;
+  envSrc.dispose();
+  pmrem.dispose();
+
+  const camera = new THREE.PerspectiveCamera(39, window.innerWidth / window.innerHeight, 0.1, 72);
   const cameraRig = createCameraRig(camera);
-
-  buildCurlingRink(scene);
-  const stoneManager = createStoneManager(scene);
+  const rink = buildCurlingRink(scene);
+  const stones = createStoneManager(scene);
+  const curlers = createCurlersRig(scene);
   const sweeper = createSweeperEffects(scene);
   const audio = createAudioEngine();
   const overlays = buildOverlayVisuals(scene);
 
-  let match = createMatchState({ totalEnds: 4, mode: 'challenge_drill', playerTeam: 'red' });
-  const humanAimState = { aimX: -1.0, speed: 4.45, turn: 1 };
-
-  let activeDelivery = null;
-  let preShotGuardInfo = null;
-  let sweepHeat = PHYSICS.SWEEP_MAX_HEAT;
-  let aiDelayTimer = 0;
-  let stoneSeq = 1;
-  let accumulator = 0;
-  let elapsedTime = 0;
-  let previewDirty = true;
-  let previewWarning = '';
-  let lastPredStep = -999;
-  let lastPredSweeping = null;
-  let simCount = 0;
-  let cachedMode = '';
-  let lastEndSummary = null;
-
-  function canHumanAim() {
-    if (match.phase !== 'aim') return false;
-    if (match.mode === 'ai' && currentThrowTeam(match) !== match.playerTeam) return false;
-    return true;
-  }
-
-  function canEditShotParams() {
-    return canHumanAim() && match.mode !== 'challenge_drill';
-  }
-
-  function canSweep() {
-    if (match.phase !== 'delivery' || !activeDelivery) return false;
-    return activeDelivery.isHuman;
-  }
-
-  function activeAimParams() {
-    if (match.mode === 'challenge_drill') {
-      return {
-        aimX: CHALLENGE_SCENARIO.drill.aimX,
-        speed: CHALLENGE_SCENARIO.drill.speed,
-        turn: CHALLENGE_SCENARIO.drill.turn,
-      };
+  function applyPerfMode(mode) {
+    perfMode = mode === 'lite' ? 'lite' : 'high';
+    const isLite = perfMode === 'lite';
+    renderer.setPixelRatio(isLite ? 0.6875 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    scene.environment = isLite ? null : envTex;
+    stones.setEnvMap(isLite ? envTex : null);
+    const sz = isLite ? 1024 : 2048;
+    if (rink.keyLight.shadow.mapSize.x !== sz) {
+      rink.keyLight.shadow.mapSize.set(sz, sz);
+      rink.keyLight.shadow.map?.dispose();
+      rink.keyLight.shadow.map = null;
     }
-    return humanAimState;
+    for (const l of rink.sideLights) l.visible = !isLite;
+    hud?.resetCaches();
   }
 
-  function computeAimPreview() {
+  let match = createMatchState({ totalEnds: 4, mode: 'challenge_free', playerTeam: 'red' });
+  const humanAim = { ...CHALLENGE_SCENARIO.down1Default };
+  let displayedAim = { ...humanAim };
+  let activeDel = null;
+  let guardInfo = null;
+  let sweepHeat = PHYSICS.SWEEP_MAX_HEAT;
+  let aiTimer = 0;
+  let stoneSeq = 1;
+  let acc = 0;
+  let elapsed = 0;
+  let previewDirty = true;
+  let previewWarn = '';
+  let lastPredStep = -999;
+  let lastPredSw = null;
+  let simCount = 0;
+  let lastEndSum = null;
+  let lastShot = null;
+  let aimCoach = null;
+  let liveMovedLast = new Map();
+
+  const canAim = () => match.phase === 'aim' && (match.mode !== 'ai' || currentThrowTeam(match) === match.playerTeam);
+  const canEdit = () => canAim() && match.mode !== 'challenge_drill';
+  const canSweep = () => match.phase === 'delivery' && Boolean(activeDel?.isHuman);
+  const isFinalRock = () => match.end === match.totalEnds && match.stonesThrownInEnd >= match.stonesPerTeam * 2 - 1;
+  const aimParams = () => match.mode === 'challenge_drill'
+    ? { aimX: CHALLENGE_SCENARIO.drill.aimX, speed: CHALLENGE_SCENARIO.drill.speed, turn: CHALLENGE_SCENARIO.drill.turn }
+    : humanAim;
+
+  function computePreview() {
     const team = currentThrowTeam(match);
-    const params = activeAimParams();
-    const sweepPlan =
-      match.mode === 'challenge_drill'
-        ? {
-            type: 'window',
-            startT: CHALLENGE_SCENARIO.drill.sweepStart,
-            endT: CHALLENGE_SCENARIO.drill.sweepEnd,
-            stopOnCollision: true,
-          }
-        : { type: 'window', startT: 2.3, endT: 3.5, stopOnCollision: true };
-
-    const naturalSim = simulateShot(match.stones, {
-      team,
-      aimX: params.aimX,
-      speed: params.speed,
-      turn: params.turn,
-      sweepPlan: { type: 'none' },
-    });
-    const sweptSim = simulateShot(match.stones, {
-      team,
-      aimX: params.aimX,
-      speed: params.speed,
-      turn: params.turn,
-      sweepPlan,
-    });
+    const p = aimParams();
+    displayedAim = { aimX: p.aimX, speed: p.speed, turn: p.turn };
+    // Keep stopOnCollision: true only for locked Drill; all editable human modes match live human sweep rules.
+    const plan = match.mode === 'challenge_drill'
+      ? { type: 'window', startT: CHALLENGE_SCENARIO.drill.sweepStart, endT: CHALLENGE_SCENARIO.drill.sweepEnd, stopOnCollision: true }
+      : { type: 'window', startT: CHALLENGE_SCENARIO.down1Sweep.startT, endT: CHALLENGE_SCENARIO.down1Sweep.endT, stopOnCollision: false };
+    const nat = simulateShot(match.stones, { team, aimX: p.aimX, speed: p.speed, turn: p.turn, sweepPlan: { type: 'none' } });
+    const sw = simulateShot(match.stones, { team, aimX: p.aimX, speed: p.speed, turn: p.turn, sweepPlan: plan, trackMoved: true });
     simCount += 2;
-
-    // Preview rule warnings for the natural line
-    previewWarning = '';
-    if (naturalSim.shooter.hogged) {
-      previewWarning = 'PREVIEW: SHORT OF HOG LINE';
-    } else if (naturalSim.shooter.outOfBounds) {
-      previewWarning =
-        naturalSim.shooter.z < SHEET.BACK_Z - STONE.RADIUS
-          ? 'PREVIEW: THROUGH BACK LINE'
-          : 'PREVIEW: OUT OF BOUNDS';
+    previewWarn = '';
+    aimCoach = isFinalRock() && coachPreview
+      ? { no: evalCoachOutcome(match, nat.stones), sw: evalCoachOutcome(match, sw.stones) }
+      : null;
+    if (nat.shooter.hogged) previewWarn = 'PREVIEW: SHORT OF HOG LINE';
+    else if (nat.shooter.outOfBounds) {
+      previewWarn = nat.shooter.z < SHEET.BACK_Z - STONE.RADIUS ? 'PREVIEW: THROUGH BACK LINE' : 'PREVIEW: OUT OF BOUNDS';
     } else {
       const fgz = snapshotPreShotGuards(match.stones, match.stonesThrownInEnd, team);
       if (fgz) {
         for (const gid of fgz.protectedIds) {
-          const post = naturalSim.stones.find((s) => s.id === gid);
-          if (!post || !post.active) {
-            previewWarning = 'PREVIEW: FREE GUARD ZONE VIOLATION';
+          const post = nat.stones.find((s) => s.id === gid);
+          if (!post?.active) {
+            previewWarn = 'PREVIEW: FREE GUARD ZONE VIOLATION';
             break;
           }
         }
       }
     }
-
     overlays.setAimPaths({
-      aimX: params.aimX,
-      naturalPath: naturalSim.path,
-      naturalEnd: naturalSim.shooter,
-      sweptPath: sweptSim.path,
-      sweptEnd: sweptSim.shooter,
+      aimX: p.aimX,
+      naturalPath: nat.path,
+      naturalEnd: nat.shooter,
+      sweptPath: sw.path,
+      sweptEnd: sw.shooter,
+      deflectedPath: pickDeflectedPath(sw.movedPaths, 'sim-shooter'),
       visible: true,
     });
   }
 
-  function updateDeliveryPrediction(sweepingNow) {
-    if (!activeDelivery) {
+  function updatePred(sweepingNow, holdIntent) {
+    if (!activeDel) {
       overlays.setDeliveryPrediction(null, null, false);
       return;
     }
-    const stepIndex = activeDelivery.stepCount;
-    const shotTime = stepIndex * PHYSICS.FIXED_DT;
-    const isDrillWindow =
-      match.mode === 'challenge_drill' &&
-      !activeDelivery.collided &&
-      shotTime < CHALLENGE_SCENARIO.drill.sweepEnd;
-
-    const plan = isDrillWindow
-      ? {
-          type: 'window',
-          startT: CHALLENGE_SCENARIO.drill.sweepStart,
-          endT: CHALLENGE_SCENARIO.drill.sweepEnd,
-          stopOnCollision: true,
-        }
-      : activeDelivery.isHuman
-      ? { type: 'hold', active: sweepingNow, stopOnCollision: true }
-      : activeDelivery.sweepPlan;
-
-    const pred = predictRemainingPath(match.stones, activeDelivery.shotStoneId, {
-      startStep: stepIndex,
+    const st = activeDel.stepCount;
+    const t = st * PHYSICS.FIXED_DT;
+    const isDW = match.mode === 'challenge_drill' && !activeDel.collided && t < CHALLENGE_SCENARIO.drill.sweepEnd;
+    const activeSt = match.stones.find((s) => s.id === activeDel.shotStoneId) || null;
+    activeDel.shooterInactive = Boolean(!activeSt || !activeSt.active);
+    // Human hold prediction ALWAYS preserves real rule (stopOnCollision: false) & uses key intent, never depleted heat
+    const plan = isDW
+      ? { type: 'window', startT: CHALLENGE_SCENARIO.drill.sweepStart, endT: CHALLENGE_SCENARIO.drill.sweepEnd, stopOnCollision: true }
+      : activeDel.isHuman
+        ? { type: 'hold', active: Boolean(holdIntent), stopOnCollision: false }
+        : activeDel.sweepPlan;
+    const pred = predictRemainingPath(match.stones, activeDel.shotStoneId, {
+      startStep: st,
       sweepHeat,
       sweepPlan: plan,
-      alreadyCollided: activeDelivery.collided,
+      alreadyCollided: activeDel.collided,
+      trackMoved: true,
     });
     simCount += 1;
-
-    activeDelivery.projKicker = isDrillWindow ? 'PLAN: HOG → GUARD' : 'PROJECTED FINISH';
-    activeDelivery.projectedLabel = formatFinishLabel(pred.finalStone, pred.hogged, pred.through, pred.board);
-    overlays.setDeliveryPrediction(pred.path, pred.finalStone, true);
-    lastPredStep = stepIndex;
-    lastPredSweeping = sweepingNow;
-  }
-
-  function drillCueForTime(shotTime, collided, sweepingNow) {
-    if (collided) return 'Stone struck';
-    if (shotTime < 1.9) return 'Wait for Hog Line';
-    if (shotTime < CHALLENGE_SCENARIO.drill.sweepStart) return 'Ready · Hold SPACE';
-    if (shotTime < CHALLENGE_SCENARIO.drill.sweepEnd) {
-      return sweepingNow ? 'Release at guard' : 'SWEEP NOW [SPACE]';
+    if (coachPreview && isFinalRock()) {
+      if (!activeDel.collided && !activeDel.shooterInactive && activeDel.isHuman) {
+        const relPred = predictRemainingPath(match.stones, activeDel.shotStoneId, {
+          startStep: st,
+          sweepHeat,
+          sweepPlan: { type: 'none' },
+          alreadyCollided: false,
+          trackMoved: true,
+        });
+        const holdPred = predictRemainingPath(match.stones, activeDel.shotStoneId, {
+          startStep: st,
+          sweepHeat,
+          sweepPlan: { type: 'hold', active: true, stopOnCollision: false },
+          alreadyCollided: false,
+          trackMoved: true,
+        });
+        simCount += 2;
+        activeDel.coachRelease = evalCoachOutcome(match, relPred.stones);
+        activeDel.coachHold = evalCoachOutcome(match, holdPred.stones);
+        activeDel.settledOutcome = activeDel.coachRelease;
+        overlays.setDeliveryPrediction(relPred.path, relPred.finalStone, true, pickDeflectedPath(relPred.movedPaths, activeDel.shotStoneId));
+        lastPredStep = st;
+        lastPredSw = sweepingNow;
+        return;
+      }
+      activeDel.coachRelease = null;
+      activeDel.coachHold = null;
+      activeDel.settledOutcome = evalCoachOutcome(match, pred.stones);
+    } else {
+      activeDel.coachRelease = null;
+      activeDel.coachHold = null;
+      activeDel.settledOutcome = null;
     }
-    return 'Release · coasting';
+    activeDel.projKicker = isDW ? 'PLAN: HOG → GUARD' : 'PROJECTED FINISH';
+    activeDel.projectedLabel = formatFinish(pred.finalStone, pred.hogged, pred.through, pred.board);
+    overlays.setDeliveryPrediction(pred.path, pred.finalStone, true, pickDeflectedPath(pred.movedPaths, activeDel.shotStoneId));
+    lastPredStep = st;
+    lastPredSw = sweepingNow;
   }
 
-  function launchStone(plan, isHuman) {
+  function launch(plan, isHuman) {
     const team = currentThrowTeam(match);
-    preShotGuardInfo = snapshotPreShotGuards(match.stones, match.stonesThrownInEnd, team);
+    guardInfo = snapshotPreShotGuards(match.stones, match.stonesThrownInEnd, team);
     const { vx, vz } = launchVelocity(plan.aimX, plan.speed);
     const id = `stone-${match.end}-${stoneSeq++}`;
-    const stone = createStoneBody({
-      id,
-      team,
-      x: 0,
-      z: SHEET.RELEASE_Z,
-      vx,
-      vz,
-      turn: plan.turn,
-    });
-    match.stones.push(stone);
-
-    const noSweepSim = simulateShot(match.stones.slice(0, -1), {
-      team,
-      aimX: plan.aimX,
-      speed: plan.speed,
-      turn: plan.turn,
-      sweepPlan: { type: 'none' },
-    });
+    match.stones.push(createStoneBody({ id, team, x: 0, z: SHEET.RELEASE_Z, vx, vz, turn: plan.turn }));
+    const ns = simulateShot(match.stones.slice(0, -1), { team, aimX: plan.aimX, speed: plan.speed, turn: plan.turn, sweepPlan: { type: 'none' } });
     simCount += 1;
-
-    activeDelivery = {
+    lastShot = { aimX: plan.aimX, speed: plan.speed, turn: plan.turn, team };
+    liveMovedLast = new Map();
+    activeDel = {
       shotStoneId: id,
       team,
       aimX: plan.aimX,
@@ -644,195 +277,207 @@ function boot() {
       isHuman,
       stepCount: 0,
       collided: false,
+      firstHitSpeed: null,
+      shooterInactive: false,
       firstSweepTime: null,
       totalSweepTime: 0,
-      noSweepLabel: formatCompactNoSweep(noSweepSim),
+      noSweepLabel: formatCompactNoSweep(ns),
       projKicker: 'PROJECTED FINISH',
-      projectedLabel: formatCompactNoSweep(noSweepSim),
-      cueText: match.mode === 'challenge_drill' ? 'Wait for Hog Line' : isHuman ? 'Hold to sweep · [C] Cam' : 'AI Skip calling line',
+      projectedLabel: formatCompactNoSweep(ns),
+      coachRelease: null,
+      coachHold: null,
+      settledOutcome: null,
       collisionEvents: [],
     };
-
     match.phase = 'delivery';
     match.lastNotice = '';
     sweepHeat = PHYSICS.SWEEP_MAX_HEAT;
-    accumulator = 0;
+    acc = 0;
     lastPredStep = -999;
-    lastPredSweeping = null;
+    lastPredSw = null;
     sweeper.beginNewShot();
     overlays.setAimPaths({ aimX: 0, naturalPath: [], sweptPath: [], visible: false });
-    updateDeliveryPrediction(false);
+    updatePred(false, false);
     audio.unlock();
   }
 
-  function handleThrow() {
-    if (!canHumanAim()) return;
-    const p = activeAimParams();
-    launchStone(
-      {
-        aimX: p.aimX,
-        speed: p.speed,
-        turn: p.turn,
-        sweepPlan: { type: 'none' },
-      },
-      true
-    );
-  }
+  // Always launch the exact last displayed aim parameters (zero re-raycast on click!)
+  const doThrow = () => {
+    if (!canAim()) return;
+    const p = displayedAim || aimParams();
+    launch({ aimX: p.aimX, speed: p.speed, turn: p.turn, sweepPlan: { type: 'none' } }, true);
+  };
 
-  function startMode(mode, { totalEnds = 4, scoreVariant = 'tied' } = {}) {
-    cachedMode = mode;
-    lastEndSummary = null;
-    activeDelivery = null;
-    preShotGuardInfo = null;
-    aiDelayTimer = 0;
-    accumulator = 0;
+  function startMode(mode, { totalEnds = 4, scoreVariant = 'down1', preserveCoach = false } = {}) {
+    lastEndSum = null;
+    lastShot = null;
+    activeDel = null;
+    guardInfo = null;
+    aiTimer = 0;
+    acc = 0;
     sweepHeat = PHYSICS.SWEEP_MAX_HEAT;
-    previewWarning = '';
+    previewWarn = '';
+    aimCoach = null;
+    liveMovedLast = new Map();
     input.resetHeldState();
     sweeper.resetTrail();
+    curlers.hideSweepers();
     overlays.setDeliveryPrediction(null, null, false);
     overlays.setCaliper([], null);
     hud.showEndCaliper(null, mode);
     hud.resetCaches();
-
     if (mode === 'challenge_drill') {
       match = createChallengeMatchState('challenge_drill', { scoreVariant: 'tied' });
-      cameraRig.setMode('broadcast');
     } else if (mode === 'challenge_free') {
       match = createChallengeMatchState('challenge_free', { scoreVariant });
-      humanAimState.aimX = CHALLENGE_SCENARIO.freeDefault.aimX;
-      humanAimState.speed = CHALLENGE_SCENARIO.freeDefault.speed;
-      humanAimState.turn = CHALLENGE_SCENARIO.freeDefault.turn;
-      cameraRig.setMode('broadcast');
+      Object.assign(humanAim, scoreVariant === 'down1' ? CHALLENGE_SCENARIO.down1Default : CHALLENGE_SCENARIO.freeDefault);
     } else {
       match = createMatchState({ totalEnds, mode, playerTeam: 'red' });
       match.phase = 'aim';
-      humanAimState.aimX = -1.0;
-      humanAimState.speed = 4.45;
-      humanAimState.turn = 1;
-      cameraRig.setMode('broadcast');
-      if (match.mode === 'ai' && currentThrowTeam(match) !== match.playerTeam) {
-        aiDelayTimer = 0.6;
-      }
+      Object.assign(humanAim, { aimX: -1, speed: 4.45, turn: 1 });
+      if (mode === 'ai' && currentThrowTeam(match) !== match.playerTeam) aiTimer = 0.6;
     }
-
+    if (!preserveCoach) {
+      coachPreview = coachOverride !== null ? coachOverride : defaultCoachFor(mode, scoreVariant);
+    }
+    displayedAim = { ...aimParams() };
+    hud.syncAimDisplay(displayedAim, match.mode);
+    hud.setTitleOpen(false);
+    cameraRig.setMode('broadcast');
     previewDirty = true;
     cameraRig.update(0.016, match.phase, null, true);
   }
 
-  function retryCurrentMode() {
-    if (match.phase === 'title') return;
-    startMode(match.mode, { totalEnds: match.totalEnds, scoreVariant: match.scoreVariant });
-  }
+  const retry = () => {
+    if (match.phase !== 'title') {
+      startMode(match.mode, { totalEnds: match.totalEnds, scoreVariant: match.scoreVariant, preserveCoach: true });
+    }
+  };
 
   function openMenu() {
-    activeDelivery = null;
-    preShotGuardInfo = null;
-    aiDelayTimer = 0;
-    accumulator = 0;
+    activeDel = null;
+    guardInfo = null;
+    aiTimer = 0;
+    acc = 0;
+    aimCoach = null;
     input.resetHeldState();
     sweeper.resetTrail();
+    curlers.hideSweepers();
+    curlers.updateSkip(false, 'red', 0, 'aim');
     overlays.setAimPaths({ aimX: 0, naturalPath: [], sweptPath: [], visible: false });
     overlays.setDeliveryPrediction(null, null, false);
     overlays.setCaliper([], null);
     hud.showEndCaliper(null, match.mode);
     match.phase = 'title';
+    if (coachOverride === null) {
+      coachPreview = defaultCoachFor(menuSelection.mode, menuSelection.scoreVariant);
+    }
     hud.resetCaches();
+    hud.setTitleOpen(true);
   }
 
-  function handlePrimaryEndAction() {
+  function primaryEnd() {
     if (isChallengeMode(match.mode)) {
-      retryCurrentMode();
+      retry();
       return;
     }
     if (match.phase === 'match_over') {
-      startMode(match.mode, { totalEnds: match.totalEnds });
+      startMode(match.mode, { totalEnds: match.totalEnds, preserveCoach: true });
       return;
     }
     if (match.phase === 'end_summary') {
       advanceToNextEnd(match);
-      lastEndSummary = null;
-      activeDelivery = null;
+      lastEndSum = null;
+      lastShot = null;
+      activeDel = null;
       sweeper.resetTrail();
+      curlers.hideSweepers();
       hud.showEndCaliper(null, match.mode);
       overlays.setCaliper([], null);
       previewDirty = true;
-      if (match.mode === 'ai' && currentThrowTeam(match) !== match.playerTeam) {
-        aiDelayTimer = 0.65;
-      }
+      if (match.mode === 'ai' && currentThrowTeam(match) !== match.playerTeam) aiTimer = 0.65;
     }
   }
 
-  function handleSecondaryEndAction() {
-    if (match.mode === 'challenge_drill') {
-      startMode('challenge_free', { scoreVariant: 'tied' });
-    } else if (match.mode === 'challenge_free') {
-      startMode('challenge_drill');
-    }
-  }
+  const setPointerAim = (v) => {
+    humanAim.aimX = clamp(r2(v), -(SHEET.HALF_W - 0.15), SHEET.HALF_W - 0.15);
+    // Defer displayedAim commit until frame() runs computePreview() + hud.update().
+    previewDirty = true;
+  };
+  const setDiscreteAim = (v) => {
+    humanAim.aimX = clamp(r2(v), -(SHEET.HALF_W - 0.15), SHEET.HALF_W - 0.15);
+    displayedAim.aimX = humanAim.aimX;
+    previewDirty = true;
+    hud.syncAimDisplay(displayedAim, match.mode);
+  };
+  const setSpd = (v) => {
+    humanAim.speed = clamp(r2(v), WEIGHT_BOUNDS.MIN_SPEED, WEIGHT_BOUNDS.MAX_SPEED);
+    displayedAim.speed = humanAim.speed;
+    previewDirty = true;
+    hud.syncAimDisplay(displayedAim, match.mode);
+  };
+  const setTurn = (t) => {
+    humanAim.turn = t >= 0 ? 1 : -1;
+    displayedAim.turn = humanAim.turn;
+    previewDirty = true;
+    hud.syncAimDisplay(displayedAim, match.mode);
+  };
+  const toggleCoach = () => {
+    coachOverride = !coachPreview;
+    coachPreview = coachOverride;
+    previewDirty = true;
+    if (activeDel) updatePred(Boolean(input.isSweepingHeld()), Boolean(input.isSweepingHeld()));
+    hud.resetCaches();
+  };
+  const togglePerf = () => applyPerfMode(perfMode === 'lite' ? 'high' : 'lite');
 
   const hud = createHud(hudRoot, {
-    onStartMode: ({ mode, totalEnds, scoreVariant }) => {
+    onStartMode: (o) => {
       audio.unlock();
-      startMode(mode, { totalEnds, scoreVariant });
+      menuSelection = { mode: o.mode, totalEnds: o.totalEnds, scoreVariant: o.scoreVariant };
+      startMode(o.mode, o);
     },
-    onSetSpeed: (spd) => {
-      if (!canEditShotParams()) return;
-      humanAimState.speed = Math.max(WEIGHT_BOUNDS.MIN_SPEED, Math.min(WEIGHT_BOUNDS.MAX_SPEED, Math.round(spd * 100) / 100));
-      previewDirty = true;
+    onMenuSelectionChange: (sel) => {
+      menuSelection = { ...sel };
+      if (match.phase === 'title' && coachOverride === null) {
+        coachPreview = defaultCoachFor(menuSelection.mode, menuSelection.scoreVariant);
+        hud.resetCaches();
+      }
     },
-    onSetTurn: (turn) => {
-      if (!canEditShotParams()) return;
-      humanAimState.turn = turn >= 0 ? 1 : -1;
-      previewDirty = true;
-    },
-    onThrow: handleThrow,
-    onRetry: retryCurrentMode,
+    onSetSpeed: (s) => canEdit() && setSpd(s),
+    onSetTurn: (t) => { if (canEdit()) setTurn(t); },
+    onThrow: doThrow,
+    onToggleCoach: toggleCoach,
+    onTogglePerf: togglePerf,
+    onRetry: retry,
     onCycleCamera: () => cameraRig.cycleMode(),
     onToggleMute: () => audio.setMuted(!audio.isMuted()),
     onOpenMenu: openMenu,
-    onPrimaryEndAction: handlePrimaryEndAction,
-    onSecondaryEndAction: handleSecondaryEndAction,
+    onPrimaryEndAction: primaryEnd,
+    onSecondaryEndAction: () => match.mode === 'challenge_drill'
+      ? startMode('challenge_free', { scoreVariant: 'down1' })
+      : startMode('challenge_drill'),
   });
+  applyPerfMode(perfMode);
 
   const input = createInputController(canvas, camera, {
-    canAim: canHumanAim,
-    canEditShotParams,
+    canAim,
+    canEditShotParams: canEdit,
     canSweep,
-    onAimX: (x) => {
-      humanAimState.aimX = Math.max(-(SHEET.HALF_W - 0.15), Math.min(SHEET.HALF_W - 0.15, Math.round(x * 100) / 100));
-      previewDirty = true;
-    },
-    onNudgeAimX: (dx) => {
-      humanAimState.aimX = Math.max(
-        -(SHEET.HALF_W - 0.15),
-        Math.min(SHEET.HALF_W - 0.15, Math.round((humanAimState.aimX + dx) * 100) / 100)
-      );
-      previewDirty = true;
-    },
-    onAdjustSpeed: (ds) => {
-      humanAimState.speed = Math.max(
-        WEIGHT_BOUNDS.MIN_SPEED,
-        Math.min(WEIGHT_BOUNDS.MAX_SPEED, Math.round((humanAimState.speed + ds) * 100) / 100)
-      );
-      previewDirty = true;
-    },
-    onSetSpeed: (spd) => {
-      humanAimState.speed = Math.max(WEIGHT_BOUNDS.MIN_SPEED, Math.min(WEIGHT_BOUNDS.MAX_SPEED, Math.round(spd * 100) / 100));
-      previewDirty = true;
-    },
-    onSetTurn: (t) => {
-      humanAimState.turn = t;
-      previewDirty = true;
-    },
-    onToggleTurn: () => {
-      humanAimState.turn = -humanAimState.turn;
-      previewDirty = true;
-    },
-    onThrow: handleThrow,
+    onPointerAimX: setPointerAim,
+    onTouchAimX: setDiscreteAim,
+    onAimX: setDiscreteAim,
+    onNudgeAimX: (dx) => setDiscreteAim(displayedAim.aimX + dx),
+    onAdjustSpeed: (ds) => setSpd(displayedAim.speed + ds),
+    onSetSpeed: setSpd,
+    onSetTurn: setTurn,
+    onToggleTurn: () => setTurn(-displayedAim.turn),
+    onThrow: doThrow,
+    onToggleCoach: toggleCoach,
+    onTogglePerf: togglePerf,
     onCycleCamera: () => cameraRig.cycleMode(),
     onToggleMute: () => audio.setMuted(!audio.isMuted()),
-    onRetry: retryCurrentMode,
+    onRetry: retry,
   });
 
   window.addEventListener('resize', () => {
@@ -841,11 +486,11 @@ function boot() {
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 
-  // Clean debug handle for automated verification & shot inspection
   window.__CURLING_DEBUG__ = {
     getState: () => ({
       phase: match.phase,
       mode: match.mode,
+      scoreVariant: match.scoreVariant,
       end: match.end,
       totalEnds: match.totalEnds,
       hammer: match.hammer,
@@ -854,66 +499,66 @@ function boot() {
       stonesThrownInEnd: match.stonesThrownInEnd,
       activeStones: match.stones.length,
       cameraMode: cameraRig.currentMode().id,
-      aimState: { ...activeAimParams() },
-      humanAimState: { ...humanAimState },
+      aimState: { ...aimParams() },
+      displayedAim: { ...displayedAim },
+      humanAimState: { ...humanAim },
+      coachPreview,
+      perfMode,
       sweepHeat,
       simCount,
       lastNotice: match.lastNotice,
-      endSummary: lastEndSummary,
+      endSummary: lastEndSum,
     }),
-    getActiveDelivery: () => (activeDelivery ? { ...activeDelivery } : null),
-    startMode: (mode, opts) => startMode(mode, opts),
-    retry: () => retryCurrentMode(),
-    openMenu: () => openMenu(),
-    forceAim: (x, speed, turn) => {
-      if (!canEditShotParams()) return false;
-      humanAimState.aimX = Math.max(-(SHEET.HALF_W - 0.15), Math.min(SHEET.HALF_W - 0.15, x));
-      humanAimState.speed = Math.max(WEIGHT_BOUNDS.MIN_SPEED, Math.min(WEIGHT_BOUNDS.MAX_SPEED, speed));
-      humanAimState.turn = turn >= 0 ? 1 : -1;
+    getActiveDelivery: () => activeDel ? { ...activeDel } : null,
+    getPredDashStats: () => overlays.getPredDashStats(),
+    startMode,
+    retry,
+    openMenu,
+    forceThrow: doThrow,
+    setCameraMode: (m) => cameraRig.setMode(m),
+    nextEnd: primaryEnd,
+    setCoachPreview: (v) => {
+      coachOverride = Boolean(v);
+      coachPreview = coachOverride;
       previewDirty = true;
+      hud.resetCaches();
+    },
+    setPerfMode: (m) => applyPerfMode(m),
+    forceAim: (x, s, t) => {
+      if (!canEdit()) return false;
+      humanAim.aimX = clamp(x, -(SHEET.HALF_W - 0.15), SHEET.HALF_W - 0.15);
+      humanAim.speed = clamp(s, WEIGHT_BOUNDS.MIN_SPEED, WEIGHT_BOUNDS.MAX_SPEED);
+      humanAim.turn = t >= 0 ? 1 : -1;
+      displayedAim = { ...humanAim };
+      previewDirty = true;
+      hud.syncAimDisplay(displayedAim, match.mode);
       return true;
     },
-    forceThrow: () => handleThrow(),
-    setCameraMode: (m) => cameraRig.setMode(m),
-    nextEnd: () => handlePrimaryEndAction(),
-    applyShot: (name) => {
-      const ctx = {
-        get match() {
-          return match;
-        },
-        set match(m) {
-          match = m;
-        },
-        humanAimState,
+    applyShot(name) {
+      applyShotPreset(name, {
+        get match() { return match; },
+        set match(m) { match = m; },
+        humanAimState: humanAim,
+        curlers,
         sweeper,
         cameraRig,
         hud,
         overlays,
-        setActiveDelivery: (d) => {
-          activeDelivery = d;
-        },
-        setSweepHeat: (h) => {
-          sweepHeat = h;
-        },
-        setLastEndSummary: (s) => {
-          lastEndSummary = s;
-        },
-        computeAimPreview,
-      };
-      applyShotPreset(name, ctx);
-      stoneManager.sync(match.stones);
+        evalCoachOutcome,
+        pickDeflectedPath,
+        setActiveDelivery: (d) => { activeDel = d; },
+        setSweepHeat: (h) => { sweepHeat = h; },
+        setLastEndSummary: (s) => { lastEndSum = s; },
+        setLastShotMeta: (m) => { lastShot = m; },
+        setCoachPreview: (v) => { coachPreview = Boolean(v); },
+        setAimCoach: (c) => { aimCoach = c; },
+        computeAimPreview: computePreview,
+      });
+      displayedAim = { ...aimParams() };
+      stones.sync(match.stones);
       overlays.setShotRockMarker(match.stones, match.phase);
       hud.resetCaches();
-      hud.update(
-        match,
-        activeAimParams(),
-        activeDelivery,
-        sweepHeat,
-        Boolean(activeDelivery && activeDelivery.sweepingNow),
-        cameraRig.currentMode().label,
-        audio.isMuted(),
-        previewWarning
-      );
+      hud.update(match, aimParams(), activeDel, sweepHeat, Boolean(activeDel?.sweepingNow), cameraRig.currentMode().label, audio.isMuted(), previewWarn, lastShot, lastEndSum, { coachPreview, perfMode, aimCoach });
       renderer.render(scene, camera);
     },
   };
@@ -924,149 +569,113 @@ function boot() {
   }
 
   let lastTime = performance.now();
-
   function frame(now) {
     requestAnimationFrame(frame);
     const dt = Math.min(0.09, (now - lastTime) / 1000);
     lastTime = now;
-    elapsedTime += dt;
-
+    elapsed += dt;
     input.pollContinuous(dt);
-
     if (match.phase === 'aim' && match.mode === 'ai' && currentThrowTeam(match) !== match.playerTeam) {
-      aiDelayTimer -= dt;
-      if (aiDelayTimer <= 0) {
-        const aiShot = chooseAiShot(match, currentThrowTeam(match), rng);
-        launchStone(aiShot, false);
-      }
+      aiTimer -= dt;
+      if (aiTimer <= 0) launch(chooseAiShot(match, currentThrowTeam(match), rng), false);
     }
-
-    let activeStone = activeDelivery
-      ? match.stones.find((s) => s.id === activeDelivery.shotStoneId) || null
-      : null;
-    let sweepingNow = false;
-
-    if (match.phase === 'delivery' && activeDelivery) {
-      accumulator += dt;
-      let steps = 0;
-
-      while (accumulator >= PHYSICS.FIXED_DT && steps < PHYSICS.MAX_SUBSTEPS) {
-        activeStone = match.stones.find((s) => s.id === activeDelivery.shotStoneId) || null;
-        const shotTime = activeDelivery.stepCount * PHYSICS.FIXED_DT;
-        const wantSweep = activeDelivery.isHuman
+    let activeSt = activeDel ? match.stones.find((s) => s.id === activeDel.shotStoneId) || null : null;
+    let swNow = false;
+    const holdIntent = Boolean(activeDel?.isHuman && input.isSweepingHeld());
+    if (match.phase === 'delivery' && activeDel) {
+      acc += dt;
+      for (let steps = 0; acc >= PHYSICS.FIXED_DT && steps < PHYSICS.MAX_SUBSTEPS; steps++) {
+        activeSt = match.stones.find((s) => s.id === activeDel.shotStoneId) || null;
+        const t = activeDel.stepCount * PHYSICS.FIXED_DT;
+        const want = activeDel.isHuman
           ? input.isSweepingHeld()
-          : isSweepPlanActive(activeDelivery.sweepPlan, activeStone, shotTime, activeDelivery.collided);
-
-        sweepingNow = Boolean(wantSweep && sweepHeat > 1e-4 && activeStone && activeStone.active);
-        if (sweepingNow) {
-          if (activeDelivery.firstSweepTime === null) activeDelivery.firstSweepTime = shotTime;
-          activeDelivery.totalSweepTime += PHYSICS.FIXED_DT;
+          : isSweepPlanActive(activeDel.sweepPlan, activeSt, t, activeDel.collided);
+        swNow = Boolean(want && sweepHeat > 1e-4 && activeSt?.active);
+        if (swNow) {
+          if (activeDel.firstSweepTime === null) activeDel.firstSweepTime = t;
+          activeDel.totalSweepTime += PHYSICS.FIXED_DT;
           sweepHeat = Math.max(0, sweepHeat - PHYSICS.SWEEP_DRAIN_PER_SEC * PHYSICS.FIXED_DT);
         } else {
           sweepHeat = Math.min(PHYSICS.SWEEP_MAX_HEAT, sweepHeat + PHYSICS.SWEEP_RECOVER_PER_SEC * PHYSICS.FIXED_DT);
         }
-
-        const events = stepPhysics(match.stones, PHYSICS.FIXED_DT, {
-          sweeping: sweepingNow,
-          activeStoneId: activeDelivery.shotStoneId,
-        });
-        activeDelivery.stepCount += 1;
-
-        for (const ev of events) {
+        const evs = stepPhysics(match.stones, PHYSICS.FIXED_DT, { sweeping: swNow, activeStoneId: activeDel.shotStoneId });
+        activeDel.stepCount += 1;
+        for (const ev of evs) {
           if (ev.type === 'collision') {
-            activeDelivery.collided = true;
-            activeDelivery.collisionEvents.push({ step: activeDelivery.stepCount, ...ev });
+            activeDel.collided = true;
+            if (activeDel.firstHitSpeed == null) activeDel.firstHitSpeed = ev.speed;
+            activeDel.collisionEvents.push({ step: activeDel.stepCount, ...ev });
             audio.playCollision(ev.speed);
             sweeper.emitImpactBurst(ev.x, ev.z, ev.speed * 0.45);
           }
         }
-
-        accumulator -= PHYSICS.FIXED_DT;
-        steps++;
-
+        if (activeDel.collided) {
+          for (const st of match.stones) {
+            if (!st.active || st.id === activeDel.shotStoneId) continue;
+            const prev = liveMovedLast.get(st.id);
+            if (!prev) {
+              liveMovedLast.set(st.id, { x: st.x, z: st.z });
+            } else if (Math.hypot(st.x - prev.x, st.z - prev.z) > 0.025) {
+              sweeper.paintStoneTrail([prev, { x: st.x, z: st.z }], st.team === 'gold' ? 'rgba(242,198,86,0.52)' : 'rgba(235,108,96,0.48)', 6.5);
+              liveMovedLast.set(st.id, { x: st.x, z: st.z });
+            }
+          }
+        }
+        acc -= PHYSICS.FIXED_DT;
         if (!isAnyStoneMoving(match.stones)) break;
       }
-
-      activeStone = match.stones.find((s) => s.id === activeDelivery.shotStoneId) || null;
-      sweeper.recordMotion(activeStone, sweepingNow, dt);
-
-      const shotTimeNow = activeDelivery.stepCount * PHYSICS.FIXED_DT;
-      if (match.mode === 'challenge_drill') {
-        activeDelivery.cueText = drillCueForTime(shotTimeNow, activeDelivery.collided, sweepingNow);
-      }
-
-      if (sweepingNow !== lastPredSweeping || activeDelivery.stepCount - lastPredStep >= 8) {
-        updateDeliveryPrediction(sweepingNow);
-      }
-
-      const speed = activeStone && activeStone.active ? Math.hypot(activeStone.vx, activeStone.vz) : 0;
-      audio.updateMotion(speed, sweepingNow, elapsedTime);
-
+      activeSt = match.stones.find((s) => s.id === activeDel.shotStoneId) || null;
+      sweeper.recordMotion(activeSt, swNow, dt);
+      curlers.updateSweepers(activeSt, swNow, activeDel.team, dt, match.stones);
+      curlers.updateSkip(true, activeDel.team, activeDel.aimX, 'delivery');
+      if (swNow !== lastPredSw || activeDel.stepCount - lastPredStep >= 8) updatePred(swNow, holdIntent);
+      audio.updateMotion(activeSt?.active ? Math.hypot(activeSt.vx, activeSt.vz) : 0, swNow, elapsed);
       if (!isAnyStoneMoving(match.stones)) {
-        audio.updateMotion(0, false, elapsedTime);
-        const shooterRef = activeStone;
-        const shooterFinalDist = shooterRef && shooterRef.active ? distanceToButton(shooterRef) : null;
-        const shooterOvershot = Boolean(
-          shooterRef && (shooterRef.z < -0.5 || (shooterRef.outOfBounds && shooterRef.z < SHEET.BACK_Z - STONE.RADIUS))
-        );
+        audio.updateMotion(0, false, elapsed);
+        curlers.hideSweepers();
         const meta = {
-          shooterFinalDist,
-          shooterOvershot,
-          shooterCollided: activeDelivery.collided,
-          firstSweepTime: activeDelivery.firstSweepTime,
-          totalSweepTime: activeDelivery.totalSweepTime,
+          shooterFinalDist: activeSt?.active ? distanceToButton(activeSt) : null,
+          shooterOvershot: Boolean(activeSt && (activeSt.z < -0.5 || (activeSt.outOfBounds && activeSt.z < SHEET.BACK_Z - STONE.RADIUS))),
+          shooterCollided: activeDel.collided,
+          firstSweepTime: activeDel.firstSweepTime,
+          totalSweepTime: activeDel.totalSweepTime,
         };
-        const settled = finalizeSettledShot(match, activeDelivery.shotStoneId, preShotGuardInfo);
-        activeDelivery = null;
-        preShotGuardInfo = null;
+        const settled = finalizeSettledShot(match, activeDel.shotStoneId, guardInfo);
+        activeDel = null;
+        guardInfo = null;
         overlays.setDeliveryPrediction(null, null, false);
-
         if (settled.endFinished) {
-          const summary = completeCurrentEnd(match, meta);
-          lastEndSummary = summary;
+          lastEndSum = completeCurrentEnd(match, meta);
           audio.playEndBell();
-          hud.showEndCaliper(summary, match.mode);
-          overlays.setCaliper(match.stones, summary);
+          hud.showEndCaliper(lastEndSum, match.mode);
+          overlays.setCaliper(match.stones, lastEndSum);
+          curlers.updateSkip(false, 'red', 0, 'end_summary');
         } else {
           match.phase = 'aim';
           previewDirty = true;
-          if (match.mode === 'ai' && currentThrowTeam(match) !== match.playerTeam) {
-            aiDelayTimer = 0.65;
-          }
+          if (match.mode === 'ai' && currentThrowTeam(match) !== match.playerTeam) aiTimer = 0.65;
         }
       }
     } else {
-      audio.updateMotion(0, false, elapsedTime);
+      curlers.hideSweepers();
+      curlers.updateSkip(match.phase === 'aim' || match.phase === 'title', currentThrowTeam(match), displayedAim.aimX, 'aim');
+      audio.updateMotion(0, false, elapsed);
     }
-
-    if (canHumanAim()) {
+    if (canAim()) {
       if (previewDirty) {
-        computeAimPreview();
+        computePreview();
         previewDirty = false;
       }
     } else if (match.phase !== 'aim') {
       overlays.setAimPaths({ aimX: 0, naturalPath: [], sweptPath: [], visible: false });
     }
-
-    void cachedMode;
     sweeper.updateParticles(dt);
-    stoneManager.sync(match.stones);
+    stones.sync(match.stones);
     overlays.setShotRockMarker(match.stones, match.phase);
-    cameraRig.update(dt, match.phase, activeStone, false);
-    hud.update(
-      match,
-      activeAimParams(),
-      activeDelivery,
-      sweepHeat,
-      sweepingNow,
-      cameraRig.currentMode().label,
-      audio.isMuted(),
-      previewWarning
-    );
-
+    cameraRig.update(dt, match.phase, activeSt, false);
+    hud.update(match, canAim() ? displayedAim : aimParams(), activeDel, sweepHeat, swNow, cameraRig.currentMode().label, audio.isMuted(), previewWarn, lastShot, lastEndSum, { coachPreview, perfMode, aimCoach });
     renderer.render(scene, camera);
   }
-
   requestAnimationFrame(frame);
 }
 
