@@ -1,211 +1,119 @@
-// Deterministic screenshot scenes (?shot=play|aim|takeout|end|title&seed=1):
-// four coherent native renders of the ONE real playable 2–3 Last Rock (+1.17 m, 4.44 m/s, OUT),
-// using only real playable camera modes and physics/event/scoring outputs (no internal IDs).
+// Deterministic shot playback (?shot=play|aim|takeout|end|title&seed=1):
+// drives the REAL live game loop via ordinary actions (startMode, nudgeAimX, doThrow,
+// toggleIceReadView, openReview, seekReview) and ordinary frame intervals — zero hand-posed
+// stones, zero synthetic overlays, zero screenshot-only state or storage writes.
 
-import { CHALLENGE_SCENARIO, PHYSICS } from './config.js';
-import { predictRemainingPath, simulateShot } from './physics.js';
-import { completeCurrentEnd, createChallengeMatchState, finalizeSettledShot } from './rules.js';
+import { PHYSICS } from './config.js';
+
+export const KNOWN_SHOTS = new Set(['play', 'aim', 'takeout', 'end', 'title']);
+
+export function isKnownShot(name) {
+  return typeof name === 'string' && KNOWN_SHOTS.has(name);
+}
 
 export function parseShotQuery() {
   const params = new URLSearchParams(window.location.search);
   return { shot: params.get('shot'), seed: Number(params.get('seed') || 1) || 1 };
 }
 
-function buildDown1Plan() {
-  const sw = CHALLENGE_SCENARIO.down1Sweep;
-  return { type: 'window', startT: sw.startT, endT: sw.endT, stopOnCollision: false };
+function advanceUntilStep(ctx, targetStep, sweepActive, { renderLast = 0, maxFrames = 320 } = {}) {
+  const sweepOverride = { active: Boolean(sweepActive), source: sweepActive ? 'key' : null };
+  for (let i = 0; i < maxFrames; i++) {
+    const del = ctx.getActiveDelivery();
+    if (!del) throw new Error(`Delivery ended before reaching step ${targetStep}`);
+    const rem = targetStep - del.stepCount;
+    if (rem <= 0) break;
+    const steps = rem >= 10 ? 8 : rem >= 2 ? rem - 1 : 1;
+    const render = renderLast > 0 && rem <= renderLast;
+    ctx.advanceFrame(steps * PHYSICS.FIXED_DT, { render, sweepOverride, suppressAudio: true });
+  }
+  const endDel = ctx.getActiveDelivery();
+  if (!endDel || endDel.stepCount !== targetStep) {
+    throw new Error(`Expected step ${targetStep}, got ${endDel ? endDel.stepCount : 'none'}`);
+  }
+  if (renderLast > 0) {
+    // Ensure a rendered warm frame sits on the exact target step with zero extra physics
+    ctx.advanceFrame(0, { render: true, sweepOverride, suppressAudio: true });
+  }
 }
 
-export function applyShotPreset(shotName, ctx) {
-  const {
-    curlers,
-    sweeper,
-    cameraRig,
-    hud,
-    overlays,
-    evalCoachOutcome,
-    pickDeflectedPath,
-    setActiveDelivery,
-    setSweepHeat,
-    setLastEndSummary,
-    setLastShotMeta,
-    setCoachPreview,
-    setAimCoach,
-    computeAimPreview,
-  } = ctx;
-  const p = CHALLENGE_SCENARIO.down1Default;
-  const plan = buildDown1Plan();
-  sweeper.resetTrail();
-  curlers.hideSweepers();
-  curlers.updateSkip(false, 'red', 0, 'aim');
-  overlays.setDeliveryPrediction(null, null, false);
-  overlays.setCaliper([], null);
-  hud.showEndCaliper(null);
-  setActiveDelivery(null);
-  setLastEndSummary(null);
-  setLastShotMeta(null);
-  setAimCoach(null);
-  setSweepHeat(PHYSICS.SWEEP_MAX_HEAT);
-  setCoachPreview(true);
-  if (ctx.humanAimState) Object.assign(ctx.humanAimState, p);
+function advanceUntilSettled(ctx, sweepActive = false, maxFrames = 300) {
+  const sweepOverride = { active: Boolean(sweepActive), source: sweepActive ? 'key' : null };
+  const dt = 9 * PHYSICS.FIXED_DT;
+  for (let i = 0; i < maxFrames; i++) {
+    if (ctx.getState().phase !== 'delivery') return i;
+    ctx.advanceFrame(dt, { render: false, sweepOverride, suppressAudio: true });
+  }
+  throw new Error(`Delivery did not settle within ${maxFrames} frames`);
+}
+
+function advanceFrames(ctx, count, { renderLast = 1 } = {}) {
+  const dt = 9 * PHYSICS.FIXED_DT;
+  for (let i = 0; i < count; i++) {
+    const render = renderLast > 0 && i >= count - renderLast;
+    ctx.advanceFrame(dt, { render, suppressAudio: true });
+  }
+}
+
+export function runShotPlayback(shotName, ctx) {
+  if (!isKnownShot(shotName)) return false;
 
   if (shotName === 'title') {
-    const m = createChallengeMatchState('challenge_free', { scoreVariant: 'down1' });
-    m.phase = 'title';
-    ctx.match = m;
-    curlers.updateSkip(true, 'red', p.aimX, 'aim');
-    cameraRig.setMode('tactical');
-    cameraRig.update(0.016, 'title', null, true);
-    overlays.setAimPaths({ aimX: 0, naturalPath: [], sweptPath: [], visible: false });
-    return;
+    ctx.openMenu();
+    advanceFrames(ctx, 1, { renderLast: 1 });
+    return true;
   }
 
   if (shotName === 'play') {
-    // Cover: step 420 mid-sweep (t = 3.50s, heat ~72.6%), Tactical cam, live dual outcome previews
-    const m = createChallengeMatchState('challenge_free', { scoreVariant: 'down1' });
-    const noSwSim = simulateShot(m.stones, { team: 'red', ...p, sweepPlan: { type: 'none' }, shooterId: 'red-last' });
-    const sim = simulateShot(m.stones, {
-      team: 'red',
-      ...p,
-      sweepPlan: plan,
-      stopOnStep: CHALLENGE_SCENARIO.down1Sweep.endStep,
-      shooterId: 'red-last',
-      sampleEvery: 2,
-    });
-    const relPred = predictRemainingPath(sim.stones, 'red-last', {
-      startStep: sim.steps,
-      sweepHeat: sim.finalHeat,
-      sweepPlan: { type: 'none' },
-      trackMoved: true,
-      sampleEvery: 2,
-    });
-    const holdPred = predictRemainingPath(sim.stones, 'red-last', {
-      startStep: sim.steps,
-      sweepHeat: sim.finalHeat,
-      sweepPlan: { type: 'hold', active: true, stopOnCollision: false },
-      trackMoved: true,
-    });
-    const noSwOutcome = evalCoachOutcome(m, noSwSim.stones);
-    const relOutcome = evalCoachOutcome(m, relPred.stones);
-    const holdOutcome = evalCoachOutcome(m, holdPred.stones);
-    m.stones = sim.stones;
-    m.phase = 'delivery';
-    ctx.match = m;
-    sweeper.paintStaticTrail(sim.path);
-    sweeper.emitSweepMist(sim.shooter, 16);
-    sweeper.updateParticles(0.05);
-    curlers.poseSweepersAt(sim.shooter, 'red', 0.72, m.stones);
-    curlers.updateSkip(true, 'red', p.aimX, 'delivery');
-    setSweepHeat(sim.finalHeat);
-    setLastShotMeta({ ...p, team: 'red' });
-    setActiveDelivery({
-      shotStoneId: 'red-last',
-      team: 'red',
-      ...p,
-      sweepPlan: plan,
-      isHuman: true,
-      stepCount: sim.steps,
-      collided: false,
-      firstHitSpeed: null,
-      shooterInactive: false,
-      sweepingNow: true,
-      noSweepLabel: noSwOutcome.label,
-      projKicker: 'PROJECTED FINISH',
-      projectedLabel: relOutcome.label,
-      coachRelease: relOutcome,
-      coachHold: holdOutcome,
-      settledOutcome: relOutcome,
-    });
-    cameraRig.setMode('tactical');
-    cameraRig.update(0.016, 'delivery', sim.shooter, true);
-    overlays.setAimPaths({ aimX: 0, naturalPath: [], sweptPath: [], visible: false });
-    overlays.setDeliveryPrediction(relPred.path, relPred.finalStone, true, pickDeflectedPath(relPred.movedPaths, 'red-last'));
-    return;
+    // Cover: default 2–3 comeback (+1.17 / 4.44 / OUT), held sweep 277 -> exact 420 before release
+    ctx.startMode('challenge_free', { scoreVariant: 'down1' });
+    ctx.doThrow();
+    advanceUntilStep(ctx, 277, false);
+    advanceUntilStep(ctx, 420, true, { renderLast: 2 });
+    return true;
   }
 
   if (shotName === 'aim') {
-    // Editable Free Challenge Aim view (2–3 DOWN 1, prefilled +1.17 m / 4.44 m/s / OUT)
-    const m = createChallengeMatchState('challenge_free', { scoreVariant: 'down1' });
-    m.phase = 'aim';
-    ctx.match = m;
-    curlers.updateSkip(true, 'red', p.aimX, 'aim');
-    cameraRig.setMode('broadcast');
-    cameraRig.update(0.016, 'aim', null, true);
-    computeAimPreview();
-    return;
+    // Read Their Line B: watch genuine Gold Stone 11 carve the lane, then toggle to CLUB ANGLE
+    ctx.startMode('challenge_lane_b', { skipGold: false });
+    let ready = false;
+    for (let i = 0; i < 320; i++) {
+      const st = ctx.getState();
+      if (st.phase === 'aim' && !st.isLaneGoldTurn) {
+        ready = true;
+        break;
+      }
+      ctx.advanceFrame(9 * PHYSICS.FIXED_DT, { render: false, suppressAudio: true });
+    }
+    if (!ready) throw new Error('Lane B Gold delivery did not complete');
+    ctx.advanceFrame(0, { render: false, suppressAudio: true });
+    ctx.toggleIceReadView();
+    advanceFrames(ctx, 40, { renderLast: 2 });
+    return true;
   }
 
   if (shotName === 'takeout') {
-    // Same shot at step 615 (~46 steps after step 569 tap-back contact), House Close playable cam
-    const m = createChallengeMatchState('challenge_free', { scoreVariant: 'down1' });
-    const sim = simulateShot(m.stones, {
-      team: 'red',
-      ...p,
-      sweepPlan: plan,
-      stopOnStep: 615,
-      shooterId: 'red-last',
-      sampleEvery: 2,
-      trackMoved: true,
-    });
-    const restPred = predictRemainingPath(sim.stones, 'red-last', {
-      startStep: sim.steps,
-      sweepHeat: sim.finalHeat,
-      sweepPlan: { type: 'none' },
-      alreadyCollided: true,
-    });
-    const hit = sim.events.find((e) => e.type === 'collision');
-    m.stones = sim.stones;
-    m.phase = 'delivery';
-    ctx.match = m;
-    sweeper.paintStaticTrail(sim.path);
-    const moved = pickDeflectedPath(sim.movedPaths, 'red-last');
-    if (moved) sweeper.paintStoneTrail(moved, 'rgba(242,198,86,0.58)', 7.5);
-    if (hit) {
-      sweeper.emitImpactBurst(hit.x, hit.z, 1.85);
-      sweeper.updateParticles(0.11);
-    }
-    curlers.updateSkip(true, 'red', p.aimX, 'delivery');
-    setSweepHeat(sim.finalHeat);
-    setLastShotMeta({ ...p, team: 'red' });
-    setActiveDelivery({
-      shotStoneId: 'red-last',
-      team: 'red',
-      ...p,
-      sweepPlan: plan,
-      isHuman: true,
-      stepCount: sim.steps,
-      collided: Boolean(hit),
-      firstHitSpeed: hit ? hit.speed : null,
-      shooterInactive: false,
-      sweepingNow: false,
-      noSweepLabel: '—',
-      projKicker: 'AFTER HIT (EST.)',
-      projectedLabel: '',
-      coachRelease: null,
-      coachHold: null,
-      settledOutcome: evalCoachOutcome(m, restPred.stones),
-    });
-    cameraRig.setMode('house');
-    cameraRig.update(0.016, 'delivery', sim.shooter, true);
-    overlays.setAimPaths({ aimX: 0, naturalPath: [], sweptPath: [], visible: false });
-    overlays.setDeliveryPrediction(restPred.path, restPred.finalStone, true, null);
-    return;
+    // Film Room: Club Cup Double (+0.34 -> 6× -0.01 = +0.28 / 6.85 / OUT), no sweep, seek 368 / 440
+    ctx.startMode('club_cup_double');
+    for (let i = 0; i < 6; i++) ctx.nudgeAimX(-0.01);
+    ctx.doThrow();
+    advanceUntilSettled(ctx, false);
+    ctx.openReview();
+    ctx.seekReview(368);
+    ctx.advanceFrame(0, { render: true, suppressAudio: true });
+    return true;
   }
 
   if (shotName === 'end') {
-    // Same shot settled: Red scores +2, Final 4–3, 2nd-point margin 5.32 cm (0.816 m vs 0.869 m)
-    const m = createChallengeMatchState('challenge_free', { scoreVariant: 'down1' });
-    const sim = simulateShot(m.stones, { team: 'red', ...p, sweepPlan: plan, shooterId: 'red-last' });
-    m.stones = sim.stones;
-    finalizeSettledShot(m, 'red-last', null);
-    const summary = completeCurrentEnd(m);
-    ctx.match = m;
-    setLastShotMeta({ ...p, team: 'red' });
-    setLastEndSummary(summary);
-    cameraRig.setMode('overhead');
-    cameraRig.update(0.016, 'match_over', null, true);
-    overlays.setAimPaths({ aimX: 0, naturalPath: [], sweptPath: [], visible: false });
-    overlays.setCaliper(m.stones, summary);
-    hud.showEndCaliper(summary, m.mode);
+    // Same delivery as cover: release at exact step 420, coast to natural settle (4–3, 5.32 cm)
+    ctx.startMode('challenge_free', { scoreVariant: 'down1' });
+    ctx.doThrow();
+    advanceUntilStep(ctx, 277, false);
+    advanceUntilStep(ctx, 420, true);
+    advanceUntilSettled(ctx, false);
+    advanceFrames(ctx, 40, { renderLast: 2 });
+    return true;
   }
+
+  return false;
 }

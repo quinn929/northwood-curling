@@ -31,7 +31,7 @@ export function createStoneManager(scene) {
   const bandGeo = new THREE.CylinderGeometry(R * 1.008, R * 1.008, H * 0.22, 32, 1, true);
   const collarGeo = new THREE.CylinderGeometry(R * 0.54, R * 0.70, H * 0.14, 28);
   const boltGeo = new THREE.CylinderGeometry(R * 0.19, R * 0.21, H * 0.06, 18);
-  const shadowGeo = new THREE.PlaneGeometry(R * 2.8, R * 2.8);
+  const shadowGeo = new THREE.PlaneGeometry(R * 2.65, R * 2.65);
   const handleCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, H * 0.94, 0.02),
     new THREE.Vector3(0, H * 1.15, 0.045),
@@ -43,20 +43,20 @@ export function createStoneManager(scene) {
 
   const graniteMat = new THREE.MeshStandardMaterial({
     map: graniteTex,
-    roughness: 0.34,
-    metalness: 0.08,
-    envMapIntensity: 0.95,
+    roughness: 0.28,
+    metalness: 0.14,
+    envMapIntensity: 0.82,
   });
   const bandMat = new THREE.MeshStandardMaterial({
-    color: 0xb4bcc2,
-    roughness: 0.16,
-    metalness: 0.28,
-    envMapIntensity: 1.2,
+    color: 0x9aa4ac,
+    roughness: 0.18,
+    metalness: 0.38,
+    envMapIntensity: 0.98,
   });
   const steelMat = new THREE.MeshStandardMaterial({
-    color: 0xd5dce2,
-    roughness: 0.2,
-    metalness: 0.85,
+    color: 0xc8d0d7,
+    roughness: 0.22,
+    metalness: 0.82,
   });
   const shadowMat = new THREE.MeshBasicMaterial({
     map: shadowTex,
@@ -65,20 +65,20 @@ export function createStoneManager(scene) {
   });
   const teamMats = {
     red: new THREE.MeshStandardMaterial({
-      color: TEAMS.red.hex,
-      emissive: 0x450907,
-      emissiveIntensity: 0.32,
-      roughness: 0.19,
-      metalness: 0.18,
-      envMapIntensity: 1.15,
+      color: 0xc2221c,
+      emissive: 0x3b0706,
+      emissiveIntensity: 0.18,
+      roughness: 0.16,
+      metalness: 0.14,
+      envMapIntensity: 0.72,
     }),
     gold: new THREE.MeshStandardMaterial({
-      color: TEAMS.gold.hex,
-      emissive: 0x4d3205,
-      emissiveIntensity: 0.3,
-      roughness: 0.19,
-      metalness: 0.18,
-      envMapIntensity: 1.15,
+      color: 0xdba018,
+      emissive: 0x3e2604,
+      emissiveIntensity: 0.18,
+      roughness: 0.16,
+      metalness: 0.14,
+      envMapIntensity: 0.72,
     }),
   };
 
@@ -87,6 +87,7 @@ export function createStoneManager(scene) {
     const shadow = new THREE.Mesh(shadowGeo, shadowMat);
     shadow.rotation.x = -Math.PI / 2;
     shadow.position.y = 0.002;
+    shadow.renderOrder = 11;
     root.add(shadow);
     const body = new THREE.Mesh(bodyGeo, graniteMat);
     body.castShadow = true;

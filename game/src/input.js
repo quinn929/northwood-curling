@@ -1,10 +1,14 @@
-// Keyboard & pointer controls: pointer move updates preview; click/tap throws the last
-// displayed aim without re-raycasting; strict phase & drill locks; blur cleanup.
+// Keyboard & intentional pointer controls: passing the mouse over the ice NEVER alters a
+// parked shot. Press-drag previews aim and parks on release; clean canvas click or Enter
+// delivers the exact last displayed aim without re-raycasting. Touch keeps tap-to-preview
+// then matching tap-to-throw.
 
 import { SHEET, WEIGHT_BOUNDS, WEIGHT_PRESETS } from './config.js';
 
 const MOVE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyA', 'KeyD', 'KeyW', 'KeyS']);
+const INTERACTIVE_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'A']);
 const HOLD_DELAY = 0.28;
+const DRAG_THRESHOLD_PX = 6;
 
 export function createInputController(canvas, camera, handlers) {
   const keys = new Set();
@@ -13,14 +17,49 @@ export function createInputController(canvas, camera, handlers) {
   let pointerSweep = false;
   let lastPtr = null;
   let hasPtrPreview = false;
+  let dragState = null;
+
+  function releaseCapture(id) {
+    try {
+      if (id !== null && id !== undefined && canvas.hasPointerCapture?.(id)) {
+        canvas.releasePointerCapture(id);
+      }
+    } catch {
+      // Ignore capture errors when pointer is already gone.
+    }
+  }
 
   function resetHeldState() {
+    if (dragState) {
+      releaseCapture(dragState.pointerId);
+      dragState = null;
+    }
     keys.clear();
     keyHold.clear();
     sweeping = false;
     pointerSweep = false;
-    lastPtr = null;
     hasPtrPreview = false;
+  }
+
+  function isInsideCanvas(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+  }
+
+  function hasVisibleInteractiveFocus() {
+    const el = document.activeElement;
+    if (!el || !el.isConnected || !INTERACTIVE_TAGS.has(el.tagName)) return false;
+    if (el.disabled || (el.tagName === 'INPUT' && el.type === 'hidden')) return false;
+    if (el.matches?.(':disabled')) return false;
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (cur.inert || cur.hidden || cur.hasAttribute?.('inert') || cur.hasAttribute?.('hidden')) return false;
+    }
+    if (typeof getComputedStyle === 'function') {
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    }
+    const rect = el.getBoundingClientRect?.();
+    return Boolean(rect && rect.width > 0 && rect.height > 0);
   }
 
   function updateAimFromPointer(clientX, clientY, targetHandler) {
@@ -51,11 +90,16 @@ export function createInputController(canvas, camera, handlers) {
     targetHandler(clampedX);
   }
 
-  canvas.addEventListener('pointermove', (e) => {
+  // Hovering over the ice NEVER modifies aim; only active press-drag adjusts aim.
+  window.addEventListener('pointermove', (e) => {
+    if (handlers.isReviewOpen?.()) return;
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
     if (!handlers.canEditShotParams()) return;
-    if (e.pointerType === 'touch' && e.buttons === 0) return;
-    // Parked mouse (< 1.5 px jitter) must never overwrite keyboard fine-tuning
-    if (lastPtr && Math.hypot(e.clientX - lastPtr.x, e.clientY - lastPtr.y) < 1.5) return;
+    const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
+    if (!dragState.isDragging) {
+      if (dist < DRAG_THRESHOLD_PX) return;
+      dragState.isDragging = true;
+    }
     lastPtr = { x: e.clientX, y: e.clientY };
     hasPtrPreview = true;
     updateAimFromPointer(e.clientX, e.clientY, handlers.onPointerAimX || handlers.onAimX);
@@ -63,32 +107,56 @@ export function createInputController(canvas, camera, handlers) {
 
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
+    if (handlers.isReviewOpen?.()) return;
     if (handlers.canAim()) {
-      // Touch: first tap sets preview at touched line, second tap confirms & throws
-      if (e.pointerType === 'touch' && handlers.canEditShotParams()) {
-        const moved = !lastPtr || Math.hypot(e.clientX - lastPtr.x, e.clientY - lastPtr.y) > 18;
-        if (!hasPtrPreview || moved) {
-          lastPtr = { x: e.clientX, y: e.clientY };
-          hasPtrPreview = true;
-          updateAimFromPointer(e.clientX, e.clientY, handlers.onTouchAimX || handlers.onAimX);
-          return;
-        }
-      }
-      // Mouse click & confirmed touch ALWAYS consume the last displayed aim without re-raycasting
-      handlers.onThrow();
+      dragState = {
+        pointerId: e.pointerId,
+        pointerType: e.pointerType || 'mouse',
+        startX: e.clientX,
+        startY: e.clientY,
+        isDragging: false,
+      };
+      try { canvas.setPointerCapture?.(e.pointerId); } catch {}
     } else if (handlers.canSweep()) {
       pointerSweep = true;
     }
   });
 
-  window.addEventListener('pointerup', () => { pointerSweep = false; });
+  window.addEventListener('pointerup', (e) => {
+    pointerSweep = false;
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const { isDragging, pointerType, pointerId } = dragState;
+    dragState = null;
+    releaseCapture(pointerId);
+    if (handlers.isReviewOpen?.()) return;
+    if (isDragging) {
+      // Park dragged aim cleanly — never throw or click controls crossed during drag.
+      handlers.onCommitAim?.();
+      return;
+    }
+    if (!handlers.canAim()) return;
+    if (!isInsideCanvas(e.clientX, e.clientY)) return;
+    if (pointerType === 'touch' && handlers.canEditShotParams()) {
+      const moved = !lastPtr || Math.hypot(e.clientX - lastPtr.x, e.clientY - lastPtr.y) > 18;
+      if (!hasPtrPreview || moved) {
+        lastPtr = { x: e.clientX, y: e.clientY };
+        hasPtrPreview = true;
+        updateAimFromPointer(e.clientX, e.clientY, handlers.onTouchAimX || handlers.onAimX);
+        return;
+      }
+    }
+    // Clean click or confirmed second touch tap delivers the last displayed aim verbatim.
+    handlers.onThrow();
+  });
+
   window.addEventListener('pointercancel', resetHeldState);
-  window.addEventListener('blur', resetHeldState);
+  window.addEventListener('blur', () => { resetHeldState(); handlers.onBlur?.(); });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) resetHeldState();
+    if (document.hidden) { resetHeldState(); handlers.onBlur?.(); }
   });
 
   canvas.addEventListener('wheel', (e) => {
+    if (handlers.isReviewOpen?.()) return;
     if (!handlers.canEditShotParams()) return;
     e.preventDefault();
     const d = e.deltaY > 0 ? -0.01 : 0.01;
@@ -96,6 +164,37 @@ export function createInputController(canvas, camera, handlers) {
   }, { passive: false });
 
   window.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyV' && handlers.onToggleReview) {
+      if (!e.repeat) {
+        e.preventDefault();
+        handlers.onToggleReview();
+      }
+      return;
+    }
+    if (handlers.isReviewOpen?.()) {
+      if (e.code === 'Escape') { e.preventDefault(); if (!e.repeat) handlers.onReviewClose?.(); return; }
+      if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) handlers.onReviewTogglePlay?.(); return; }
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+        if (document.activeElement?.tagName !== 'INPUT') { e.preventDefault(); handlers.onReviewStep?.(e.shiftKey ? -1 : -5); }
+        return;
+      }
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+        if (document.activeElement?.tagName !== 'INPUT') { e.preventDefault(); handlers.onReviewStep?.(e.shiftKey ? 1 : 5); }
+        return;
+      }
+      if (e.code === 'KeyS' || e.code === 'KeyQ') { e.preventDefault(); if (!e.repeat) handlers.onReviewToggleSlow?.(); return; }
+      if (e.code === 'BracketLeft') { e.preventDefault(); if (!e.repeat) handlers.onReviewJumpContact?.(-1); return; }
+      if (e.code === 'BracketRight') { e.preventDefault(); if (!e.repeat) handlers.onReviewJumpContact?.(1); return; }
+      if (e.code === 'KeyR') { e.preventDefault(); if (!e.repeat) { handlers.onReviewClose?.(); handlers.onRetry(); } return; }
+      if (e.code === 'KeyN') { if (!e.repeat) handlers.onToggleMute(); return; }
+      return;
+    }
+    if (e.code === 'Enter' && handlers.isTitleOpen?.()) {
+      if (hasVisibleInteractiveFocus()) return;
+      e.preventDefault();
+      if (!e.repeat) handlers.onStartFromTitle?.();
+      return;
+    }
     if (e.code === 'Space') {
       e.preventDefault();
       sweeping = true;
@@ -106,16 +205,19 @@ export function createInputController(canvas, camera, handlers) {
     keys.add(e.code);
     if (e.code === 'Enter') {
       if (handlers.canAim()) {
+        if (hasVisibleInteractiveFocus()) return;
         e.preventDefault();
         if (!e.repeat) handlers.onThrow();
       }
       return;
     }
     if (e.code === 'KeyC') { handlers.onCycleCamera(); return; }
+    if (e.code === 'KeyK') { if (!e.repeat) handlers.onToggleRockCam?.(); return; }
     if (e.code === 'KeyN') { handlers.onToggleMute(); return; }
     if (e.code === 'KeyR') { handlers.onRetry(); return; }
     if (e.code === 'KeyH') { handlers.onToggleCoach?.(); return; }
     if (e.code === 'KeyP') { handlers.onTogglePerf?.(); return; }
+    if (e.code === 'KeyG') { handlers.onToggleFreshGhost?.(); return; }
     if (!handlers.canEditShotParams()) return;
     if (MOVE_KEYS.has(e.code)) {
       if (fresh) {
@@ -162,6 +264,7 @@ export function createInputController(canvas, camera, handlers) {
   return {
     pollContinuous,
     isSweepingHeld: () => sweeping || pointerSweep,
+    getSweepInputSource: () => (sweeping ? 'key' : pointerSweep ? 'pointer' : null),
     resetHeldState,
   };
 }

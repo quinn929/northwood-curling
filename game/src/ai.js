@@ -61,8 +61,9 @@ function generateCandidates(match, aiTeam) {
 
 export function selectBestSweepPlanForLaunch(stones, guardSnap, aiTeam, launch, hasHammer, remAfter, match) {
   let bestPlan = AI_SWEEP_PLANS[0], bestScore = -Infinity;
+  const iceSurface = match?.iceSurface || null;
   for (const plan of AI_SWEEP_PLANS) {
-    const sim = simulateShot(stones, { team: aiTeam, aimX: launch.aimX, speed: launch.speed, turn: launch.turn, sweepPlan: plan });
+    const sim = simulateShot(stones, { team: aiTeam, aimX: launch.aimX, speed: launch.speed, turn: launch.turn, sweepPlan: plan, iceSurface, recordPath: false });
     if (!isLegal(sim, guardSnap)) continue;
     const sc = scoreBoardPosition(sim.stones, aiTeam, hasHammer, remAfter, match);
     if (sc > bestScore) { bestScore = sc; bestPlan = plan; }
@@ -74,10 +75,11 @@ export function chooseAiShot(match, aiTeam, rng) {
   const cands = generateCandidates(match, aiTeam), hasHammer = match.hammer === aiTeam;
   const guardSnap = snapshotPreShotGuards(match.stones, match.stonesThrownInEnd, aiTeam);
   const remAfter = Math.max(0, match.stonesPerTeam * 2 - match.stonesThrownInEnd - 1);
+  const iceSurface = match?.iceSurface || null;
   const ranked = [];
   for (const c of cands) {
     const speed = Math.max(WEIGHT_BOUNDS.MIN_SPEED, Math.min(WEIGHT_BOUNDS.MAX_SPEED, c.speed));
-    const sim = simulateShot(match.stones, { team: aiTeam, aimX: c.aimX, speed, turn: c.turn, sweepPlan: AI_SWEEP_PLANS[0] });
+    const sim = simulateShot(match.stones, { team: aiTeam, aimX: c.aimX, speed, turn: c.turn, sweepPlan: AI_SWEEP_PLANS[0], iceSurface, recordPath: false });
     if (!isLegal(sim, guardSnap)) continue;
     ranked.push({ aimX: c.aimX, speed, turn: c.turn, tag: c.tag, baseVal: scoreBoardPosition(sim.stones, aiTeam, hasHammer, remAfter, match) + rng.range(-0.5, 0.5) });
   }
@@ -85,7 +87,7 @@ export function chooseAiShot(match, aiTeam, rng) {
   let best = null, bestVal = -Infinity;
   for (const c of ranked.slice(0, 5)) {
     for (const plan of AI_SWEEP_PLANS) {
-      const sim = simulateShot(match.stones, { team: aiTeam, aimX: c.aimX, speed: c.speed, turn: c.turn, sweepPlan: plan });
+      const sim = simulateShot(match.stones, { team: aiTeam, aimX: c.aimX, speed: c.speed, turn: c.turn, sweepPlan: plan, iceSurface, recordPath: false });
       if (!isLegal(sim, guardSnap)) continue;
       const v = scoreBoardPosition(sim.stones, aiTeam, hasHammer, remAfter, match);
       if (v > bestVal) { bestVal = v; best = { ...c, sweepPlan: plan }; }

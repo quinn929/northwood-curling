@@ -125,14 +125,43 @@ export const CHALLENGE_SCENARIO = {
   },
 };
 
+export const ICE_MEMORY = {
+  HALF_WIDTH: 0.22,
+  DRAG_REDUCTION: 0.02,
+  CURL_REDUCTION: 0.04,
+  MAX_WEIGHT: 1.0,
+  DECAY_PER_SHOT: 0.78,
+  MIN_STRENGTH: 0.08,
+  MAX_LANES: 10,
+};
+
+export const LANE_CHALLENGES = {
+  ease_off: {
+    id: 'ease_off',
+    mode: 'challenge_lane_a',
+    title: 'READ LINE A · EASE OFF',
+    shortTitle: 'A: EASE OFF',
+    goldShot: { aimX: 1.17, speed: 4.45, turn: -1, sweepStart: 2.30, sweepEnd: 3.50 },
+    redDefault: { aimX: 1.17, speed: 4.49, turn: -1 },
+  },
+  ride_line: {
+    id: 'ride_line',
+    mode: 'challenge_lane_b',
+    title: 'READ LINE B · RIDE THE LINE',
+    shortTitle: 'B: RIDE THE LINE',
+    goldShot: { aimX: 0.96, speed: 4.89, turn: -1, sweepStart: 1.75, sweepEnd: 3.32 },
+    redDefault: { aimX: 1.06, speed: 4.41, turn: -1 },
+  },
+};
+
 export const PALETTE = {
-  ICE_BASE: '#e3eff6',
-  ICE_DEEP: '#c6dde9',
-  HOUSE_BLUE: '#184e8c',
-  HOUSE_WHITE: '#f2f7fa',
-  HOUSE_RED: '#c43129',
-  LINE_RED: '#a82d2a',
-  LINE_BLUE: '#21568c',
+  ICE_BASE: '#d9eaf5',
+  ICE_DEEP: '#b6d2e6',
+  HOUSE_BLUE: '#123b78',
+  HOUSE_WHITE: '#eef6fc',
+  HOUSE_RED: '#c41e1d',
+  LINE_RED: '#a61b1c',
+  LINE_BLUE: '#164278',
   CEDAR_WARM: '#7a4927',
   CEDAR_DARK: '#4d2b15',
   PINE_BOARD: '#143328',

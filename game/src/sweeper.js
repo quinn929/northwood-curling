@@ -23,7 +23,7 @@ export function createSweeperEffects(scene) {
   );
   trail.rotation.x = -Math.PI / 2;
   trail.position.set(0, 0.0025, minZ + spanZ * 0.5);
-  trail.renderOrder = 2;
+  trail.renderOrder = 14;
   root.add(trail);
 
   const pGeo = new THREE.OctahedronGeometry(0.02, 0);
@@ -43,7 +43,7 @@ export function createSweeperEffects(scene) {
     );
     m.rotation.x = -Math.PI / 2;
     m.visible = false;
-    m.renderOrder = 8;
+    m.renderOrder = 16;
     root.add(m);
     return m;
   };
@@ -52,6 +52,7 @@ export function createSweeperEffects(scene) {
 
   let shockLife = 0;
   let lastPt = null;
+  let lastSweeping = null;
   let tick = 0;
   let cursor = 0;
   const w2c = (x, z) => ({
@@ -77,28 +78,36 @@ export function createSweeperEffects(scene) {
       ctx.stroke();
     };
     if (sweeping) {
-      stroke('rgba(56,186,248,0.44)', 32);
-      stroke('rgba(255,255,255,0.74)', 10.5);
+      stroke('rgba(8,52,72,0.48)', 35);
+      stroke('rgba(46,192,255,0.79)', 30);
+      stroke('rgba(248,254,255,0.88)', 10.5);
       tick++;
-      const n = Math.max(1, Math.round(len / 5.5));
+      const n = Math.max(1, Math.round(len / 5.0));
       for (let s = 0; s < n; s++) {
         const f = s / n;
         const px = a.cx + dx * f;
         const py = a.cy + dy * f;
         const k = tick * 7 + s;
         const sp = 13 + (k % 5) * 2.2;
-        const sl = (k % 2 ? -1 : 1) * 4.5;
-        ctx.strokeStyle = k % 2 ? 'rgba(130,222,255,0.72)' : 'rgba(244,253,255,0.85)';
-        ctx.lineWidth = 2.6;
+        const sl = 7.0;
+        // Crisp cross-hatched bristle X-strokes clearly distinct from smooth persistent lanes
+        ctx.strokeStyle = k % 2 ? 'rgba(116,220,255,0.84)' : 'rgba(248,254,255,0.94)';
+        ctx.lineWidth = 2.8;
         ctx.beginPath();
         ctx.moveTo(px - nx * sp + (dx / len) * sl, py - ny * sp + (dy / len) * sl);
         ctx.lineTo(px + nx * sp - (dx / len) * sl, py + ny * sp - (dy / len) * sl);
         ctx.stroke();
+        ctx.strokeStyle = 'rgba(218,248,255,0.6)';
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(px - nx * sp - (dx / len) * sl, py - ny * sp - (dy / len) * sl);
+        ctx.lineTo(px + nx * sp + (dx / len) * sl, py + ny * sp + (dy / len) * sl);
+        ctx.stroke();
         if (k % 3 === 0) {
           const sd = k % 6 ? -1 : 1;
-          ctx.fillStyle = 'rgba(232,249,255,0.75)';
+          ctx.fillStyle = 'rgba(236,251,255,0.86)';
           ctx.beginPath();
-          ctx.arc(px + nx * sd * (16 + (k % 7)), py + ny * sd * (16 + (k % 7)), 1.5, 0, Math.PI * 2);
+          ctx.arc(px + nx * sd * (16 + (k % 7)), py + ny * sd * (16 + (k % 7)), 1.6, 0, Math.PI * 2);
           ctx.fill();
         }
       }
@@ -124,6 +133,7 @@ export function createSweeperEffects(scene) {
     recordMotion(st, sweeping) {
       if (!st?.active) {
         lastPt = null;
+        lastSweeping = null;
         return;
       }
       const spd = Math.hypot(st.vx, st.vz);
@@ -147,14 +157,17 @@ export function createSweeperEffects(scene) {
         );
       }
       const pt = w2c(st.x, st.z);
-      if (!lastPt) {
+      if (!lastPt || (lastSweeping !== null && sweeping !== lastSweeping)) {
+        // Break stroke across sweep transitions so disconnected brush marks are never joined.
         lastPt = pt;
+        lastSweeping = sweeping;
         return;
       }
       if (Math.hypot(pt.cx - lastPt.cx, pt.cy - lastPt.cy) > 1.2) {
         drawSeg(lastPt, pt, sweeping);
         tex.needsUpdate = true;
         lastPt = pt;
+        lastSweeping = sweeping;
       }
     },
     paintStaticTrail(pts) {
@@ -276,6 +289,7 @@ export function createSweeperEffects(scene) {
       ctx.clearRect(0, 0, 512, 1536);
       tex.needsUpdate = true;
       lastPt = null;
+      lastSweeping = null;
       tick = 0;
       shockLife = 0;
       shockRing.visible = false;
@@ -287,14 +301,17 @@ export function createSweeperEffects(scene) {
       }
     },
     beginNewShot() {
-      ctx.save();
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
-      ctx.fillRect(0, 0, 512, 1536);
-      ctx.restore();
+      ctx.clearRect(0, 0, 512, 1536);
       tex.needsUpdate = true;
       lastPt = null;
+      lastSweeping = null;
       tick = 0;
+      shockLife = 0;
+      shockRing.visible = false;
+      shockInner.visible = false;
+    },
+    setVisible(v) {
+      root.visible = Boolean(v);
     },
   };
 }
